@@ -1,16 +1,18 @@
 // JetBrains port: picks the upstream connection layers the bridge runs with.
 import { BaseLayer } from '../src/communication/layers/base-layer';
 import { log } from './log';
-import { SelftestMockLayer } from './mock-hub';
+import { SelftestHubOSMockLayer, SelftestMockLayer } from './mock-hub';
 import { patchNobleUnsubscribe, patchPybricksBleClient } from './patches';
 
 export interface LayerOptions {
-    mock: boolean;
+    /** true: mock hub (no OS); 'hubos': mock HubOS hub with slots */
+    mock: boolean | 'hubos';
     ble: boolean;
     usb: boolean;
 }
 
 export function loadBridgeLayers(opts: LayerOptions): (typeof BaseLayer)[] {
+    if (opts.mock === 'hubos') return [SelftestHubOSMockLayer];
     if (opts.mock) return [SelftestMockLayer];
     const layers: (typeof BaseLayer)[] = [];
     if (opts.ble) {

@@ -9,7 +9,9 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
-    <depends>com.intellij.modules.python</depends>
+    <!-- Plugin ID, not the com.intellij.modules.python alias: the verifier resolves the alias to a
+         content module of com.jetbrains.sh and reports it missing. Matches bundledPlugin("PythonCore"). -->
+    <depends>PythonCore</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="LEGO Hub" anchor="right" icon="/icons/hub.svg"
@@ -19,11 +21,15 @@
                                  instance="dev.jbport.robothub.settings.HubSettingsConfigurable"/>
         <statusBarWidgetFactory id="dev.jbport.robothub.HubStatus"
                                 implementation="dev.jbport.robothub.statusbar.HubStatusBarWidgetFactory"/>
+        <configurationType implementation="dev.jbport.robothub.run.LegoHubRunConfigurationType"/>
+        <runConfigurationProducer implementation="dev.jbport.robothub.run.LegoHubRunConfigurationProducer"/>
     </extensions>
 
     <applicationListeners>
         <listener class="dev.jbport.robothub.spike.BleSpikeStartupListener"
                   topic="com.intellij.ide.AppLifecycleListener"/>
+        <listener class="dev.jbport.robothub.run.HubAutostartListener"
+                  topic="com.intellij.openapi.fileEditor.FileDocumentManagerListener"/>
     </applicationListeners>
 
     <actions>
@@ -35,11 +41,27 @@
             <action id="dev.jbport.robothub.Disconnect" class="dev.jbport.robothub.actions.DisconnectAction"
                     text="Disconnect" description="Disconnect from the hub" icon="AllIcons.Actions.Cancel"/>
             <separator/>
+            <action id="dev.jbport.robothub.RunCurrentFileOnHub" class="dev.jbport.robothub.run.RunCurrentFileOnHubAction"
+                    text="Run Current File on Hub" description="Compile the active Python file and run it on the connected LEGO hub"
+                    icon="AllIcons.Actions.Execute">
+                <keyboard-shortcut keymap="$default" first-keystroke="control alt F5"/>
+                <add-to-group group-id="RunMenu" anchor="last"/>
+            </action>
             <action id="dev.jbport.robothub.StopProgram" class="dev.jbport.robothub.actions.StopProgramAction"
                     text="Stop Program" description="Stop the program running on the hub" icon="AllIcons.Actions.Suspend"/>
             <separator/>
             <action id="dev.jbport.robothub.RestartBridge" class="dev.jbport.robothub.actions.RestartBridgeAction"
                     text="Restart Bridge" description="Restart the Node.js bridge process" icon="AllIcons.Actions.Restart"/>
+        </group>
+        <group id="dev.jbport.robothub.SlotsGroup" text="Slots">
+            <action id="dev.jbport.robothub.RefreshSlots" class="dev.jbport.robothub.actions.RefreshSlotsAction"
+                    text="Refresh Slots" description="Reload the program slots of the HubOS hub" icon="AllIcons.Actions.Refresh"/>
+            <action id="dev.jbport.robothub.MoveSlot" class="dev.jbport.robothub.actions.MoveSlotAction"
+                    text="Move to Slot…" description="Move the selected program to another slot" icon="AllIcons.Actions.MoveTo2"/>
+            <action id="dev.jbport.robothub.ClearSlot" class="dev.jbport.robothub.actions.ClearSlotAction"
+                    text="Clear Slot…" description="Delete the program in the selected slot" icon="AllIcons.Actions.GC"/>
+            <action id="dev.jbport.robothub.ClearAllSlots" class="dev.jbport.robothub.actions.ClearAllSlotsAction"
+                    text="Clear All Slots…" description="Delete the programs in all slots" icon="AllIcons.Actions.ClearCash"/>
         </group>
         <action id="dev.jbport.robothub.RunBleSpike" class="dev.jbport.robothub.spike.RunBleSpikeAction"
                 text="Run BLE Scan Spike" description="Spawn Node and scan for LEGO hubs over Bluetooth (Phase 0 spike)">

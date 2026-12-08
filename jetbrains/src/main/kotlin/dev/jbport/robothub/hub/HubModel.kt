@@ -1,6 +1,7 @@
 package dev.jbport.robothub.hub
 
 import dev.jbport.robothub.bridge.DeviceInfo
+import dev.jbport.robothub.bridge.SlotInfo
 
 enum class ConnectionPhase { DISCONNECTED, CONNECTING, CONNECTED }
 
@@ -21,7 +22,13 @@ data class HubUiState(
     /** `connect` result info, e.g. firmware and hub type. */
     val hubInfo: List<Pair<String, String>> = emptyList(),
     val statusMessage: String? = null,
-)
+    /** HubOS program slots of the connected hub; null = not a HubOS hub (section hidden). */
+    val slots: List<SlotInfo>? = null,
+    /** Why the slot list could not be loaded, if it could not. */
+    val slotsError: String? = null,
+) {
+    val isHubOs: Boolean get() = connection == ConnectionPhase.CONNECTED && activeDevice?.os.equals("hubos", ignoreCase = true)
+}
 
 /**
  * Hub list built from `scan` snapshots, `deviceFound` / `deviceLost` and `connectionState`.

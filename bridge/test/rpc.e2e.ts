@@ -8,7 +8,9 @@
 //          --bridge <dist/bridge.js>  --scan-timeout <s> (15)  --run-timeout <s> (60)
 //          --verbose (relay bridge stderr live)
 // Steps: initialize → ping → notImplemented → scan → connect → compileAndRun
-// (stdout until programState "finished") → disconnect → shutdown → exit 0.
+// (stdout until programState "finished") → slots (NotSupported unless HubOS) →
+// multiFile (tools/hw-tests/multi/main.py) → traceback (multi/fail.py: diagnostic
+// + programState "error" with absolute paths) → disconnect → shutdown → exit 0.
 // Prints PASS/FAIL per step and a summary; exit code 0 only if all passed.
 
 import { ChildProcess, spawn } from 'child_process';
@@ -231,6 +233,26 @@ async function main(): Promise<number> {
     log(`rpc e2e: ${args.mock ? 'mock hub' : `hub ${args.hub ?? '(first found)'}`}, program ${path.relative(ROOT, args.file)}`);
 
     let deviceId: string | undefined;
+    let deviceOs: string | undefined;
+
+    /** compileAndRun `file` from disk; resolves with the end state, stdout and diagnostics. */
+    const runFile = async (file: string) => {
+        const since = Date.now();
+        const r = await client.request('compileAndRun', { file, documents: [] }, 120000);
+        const end = await client.waitFor(
+            (n) => n.method === 'programState' && ['finished', 'error'].includes(n.params.state),
+            args.runTimeout * 1000,
+            since,
+        );
+        expect(end, `program did not finish in ${args.runTimeout}s`);
+        await sleep(1000); // trailing stdout lines
+        const recent = client.notifications.filter((n) => n.at >= since);
+        const out = recent.filter((n) => n.method === 'stdout').map((n) => n.params.text as string).join('');
+        for (const line of out.split('\n').filter(Boolean)) log(`  stdout| ${line}`);
+        const diags = recent.filter((n) => n.method === 'diagnostic' && n.params.diagnostic).map((n) => n.params.diagnostic);
+        return { r, end: end.params, out, diags };
+    };
+    const MULTI = path.join(ROOT, 'tools/hw-tests/multi');
     let ok =
         (await step('initialize', async () => {
             const r = await client.request('initialize', {
@@ -249,12 +271,12 @@ async function main(): Promise<number> {
             return '';
         })) &&
         (await step('notImplemented', async () => {
-            const err: RpcErrorObject = await client.request('slots.list').then(
+            const err: RpcErrorObject = await client.request('repl.open').then(
                 () => ({ code: 0, message: 'resolved' }),
                 (e: RpcErrorObject) => e,
             );
-            expect(err.code === ErrorCodes.NotImplemented, `slots.list → ${err.code} ${err.message}`);
-            return `slots.list → ${err.code}`;
+            expect(err.code === ErrorCodes.NotImplemented, `repl.open → ${err.code} ${err.message}`);
+            return `repl.open → ${err.code}`;
         }));
 
     ok =
@@ -264,12 +286,13 @@ async function main(): Promise<number> {
             const match = (d: Json) => !args.hub || d?.name === args.hub;
             const r = await client.request('scan', { action: 'start', timeoutMs: args.scanTimeout * 1000 });
             const already = (r.devices as Json[]).find(match);
-            const found =
+            const found: Json =
                 already ??
                 (await client.waitFor((n) => n.method === 'deviceFound' && match(n.params.device), args.scanTimeout * 1000, since))
                     ?.params.device;
             if (!found) throw new StepError('hub not found — is it on?');
             deviceId = found.deviceId;
+            deviceOs = found.os;
             return `${found.name} (${found.deviceId}, ${found.layer}, rssi ${found.rssi})`;
         }));
 
@@ -321,6 +344,45 @@ async function main(): Promise<number> {
             if (args.mock) expect(out.includes('[mock hub] program finished'), 'mock output missing');
             else expect(/hello 1/.test(out) && /\bdone\b/.test(out), 'expected "hello 1" … "done" in stdout');
             return `${r.filename} ${r.size} bytes, states ${states.join('→')}`;
+        }));
+
+    ok =
+        ok &&
+        (await step('slots', async () => {
+            const res: Json = await client.request('slots.list').then(
+                (v: Json) => v,
+                (e: RpcErrorObject) => e,
+            );
+            if (deviceOs === 'hubos') {
+                expect(res.slots?.length === 20, `slots.list → ${JSON.stringify(res).slice(0, 120)}`);
+                return `${res.slots.filter((x: Json) => x.used).length} used (known)`;
+            }
+            expect(res.code === ErrorCodes.NotSupported, `slots.list on ${deviceOs} → ${JSON.stringify(res)}`);
+            return `slots.list → ${res.code} NotSupported (${deviceOs})`;
+        }));
+
+    ok =
+        ok &&
+        (await step('multiFile', async () => {
+            const { r, end, out } = await runFile(path.join(MULTI, 'main.py'));
+            expect(end.state === 'finished', `programState ${end.state}: ${end.message}`);
+            if (args.mock) expect(/module helper:/.test(out), 'helper module not uploaded');
+            else expect(/helper: hello, main/.test(out) && /main: done/.test(out), 'expected helper + "main: done" output');
+            return `${r.size} bytes`;
+        }));
+
+    ok =
+        ok &&
+        (await step('traceback', async () => {
+            const fail = path.join(MULTI, 'fail.py');
+            const { end, out, diags } = await runFile(fail);
+            const want = { file: fail, line: 9, message: 'ValueError: test traceback' };
+            const same = (d: Json) => d && d.file === want.file && d.line === want.line && d.message === want.message;
+            expect(end.state === 'error' && same(end), `programState ${JSON.stringify(end)}`);
+            expect(diags.some(same), `diagnostics ${JSON.stringify(diags)}`);
+            expect(/File "fail\.py", line 9/.test(out), 'no `File "fail.py", line 9` in stdout');
+            if (!args.mock) expect(/File "helper\.py", line \d+/.test(out), 'no helper.py frame in stdout');
+            return `${path.relative(ROOT, end.file)}:${end.line} ${end.message}`;
         }));
 
     const connected = results.some((r) => r.step === 'connect' && r.ok);

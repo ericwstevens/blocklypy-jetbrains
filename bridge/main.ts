@@ -2,9 +2,10 @@
 //
 //   node dist/bridge.js --selftest scan [--timeout 15] [--mock] [--no-usb] [--no-ble]
 //   node dist/bridge.js --selftest run <file.py> [--name <hub>] [--timeout 60] [--mock]
-//   node dist/bridge.js [--mock] [--no-usb] [--no-ble]
+//   node dist/bridge.js [--mock | --mock=hubos] [--no-usb] [--no-ble]
 //       JSON-RPC server on stdin/stdout (docs/rpc-protocol.md); exits when stdin
-//       closes. BLOCKLYPY_BRIDGE_MOCK=1 is the same as --mock.
+//       closes. BLOCKLYPY_BRIDGE_MOCK=1 is the same as --mock,
+//       BLOCKLYPY_BRIDGE_MOCK=hubos as --mock=hubos (mock HubOS hub with slots).
 import './stdio-guard';
 
 import { log } from './log';
@@ -31,9 +32,13 @@ async function main(argv: string[]): Promise<number> {
 function runRpcServer(argv: string[]): Promise<number> {
     const { startBridgeServer } = require('./rpc-server') as typeof import('./rpc-server');
     const { loadBridgeLayers } = require('./layers') as typeof import('./layers');
-    const mock = argv.includes('--mock') || /^(1|true|yes)$/i.test(process.env.BLOCKLYPY_BRIDGE_MOCK ?? '');
+    const env = process.env.BLOCKLYPY_BRIDGE_MOCK ?? '';
+    const mock: boolean | 'hubos' =
+        argv.includes('--mock=hubos') || /^hubos$/i.test(env)
+            ? 'hubos'
+            : argv.includes('--mock') || /^(1|true|yes)$/i.test(env);
     const layerOpts = { mock, ble: !argv.includes('--no-ble'), usb: !argv.includes('--no-usb') };
-    log('info', `rpc server ${__BRIDGE_VERSION__} on stdio (pid ${process.pid}${mock ? ', mock hub' : ''})`);
+    log('info', `rpc server ${__BRIDGE_VERSION__} on stdio (pid ${process.pid}${mock ? `, mock hub${mock === 'hubos' ? ' (hubos)' : ''}` : ''})`);
     return new Promise<number>((resolve) => {
         startBridgeServer(process.stdin, process.stdout, {
             version: __BRIDGE_VERSION__,

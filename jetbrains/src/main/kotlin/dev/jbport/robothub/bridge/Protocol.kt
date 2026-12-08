@@ -46,6 +46,8 @@ data class ConnectResult(val device: DeviceInfo?, val info: List<Pair<String, St
 data class RunResult(val deviceId: String?, val file: String?, val filename: String?, val slot: Int?, val size: Int?)
 data class DocumentText(val path: String, val text: String)
 data class DiagnosticInfo(val file: String, val line: Int?, val message: String)
+/** HubOS program slot (`slots.list`). */
+data class SlotInfo(val slot: Int, val name: String?, val size: Int?, val used: Boolean)
 
 /** Bridge → IDE notifications (§6). `deviceId` is null when not device-specific. */
 sealed class BridgeEvent {
@@ -204,6 +206,27 @@ class BridgeApi(val connection: RpcConnection) {
 
     suspend fun stop() {
         connection.request("stop")
+    }
+
+    /** HubOS only; Pybricks hubs fail with NotSupported (-32013). */
+    suspend fun slotsList(): List<SlotInfo> {
+        val r = connection.request("slots.list", JsonObject(emptyMap()), 30_000).asObject()
+        return (r["slots"] as? JsonArray)?.mapNotNull { e ->
+            val o = e as? JsonObject ?: return@mapNotNull null
+            val slot = o.int("slot") ?: return@mapNotNull null
+            SlotInfo(slot, o.str("name"), o.int("size"), o.bool("used") ?: (o.str("name") != null))
+        } ?: emptyList()
+    }
+
+    suspend fun slotsMove(from: Int, to: Int) {
+        connection.request("slots.move", buildJsonObject { put("from", from); put("to", to) }, 30_000)
+    }
+
+    /** Clears one [slot], or every slot when [slot] is null. */
+    suspend fun slotsClear(slot: Int?) {
+        connection.request("slots.clear", buildJsonObject {
+            if (slot != null) put("slot", slot) else put("all", true)
+        }, 60_000)
     }
 
     /** Full setting keys; [JsonNull] resets to default. */

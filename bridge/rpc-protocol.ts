@@ -57,6 +57,8 @@ export const ErrorCodes = {
     HubNotFound: -32010,
     NotConnected: -32011,
     ConnectFailed: -32012,
+    /** the connected hub cannot do this (e.g. slots.* on a Pybricks hub) */
+    NotSupported: -32013,
     CompileError: -32020,
     RunError: -32021,
     FileNotFound: -32030,
@@ -177,7 +179,7 @@ export interface PingResult {
 }
 
 export interface ScanParams {
-    /** default "start" */
+    /** omitted: return the current snapshot without starting or stopping scanning */
     action?: 'start' | 'stop';
     /** stop scanning after this many ms (start only; default: keep scanning) */
     timeoutMs?: number;
@@ -219,6 +221,29 @@ export interface StartParams {
     slot?: number;
 }
 
+/** One HubOS program slot (0..19). */
+export interface SlotInfo {
+    slot: number;
+    /** source file name of the program this bridge uploaded, e.g. "main.py"; null if unknown */
+    name: string | null;
+    /** uploaded size in bytes; null if unknown */
+    size: number | null;
+    /** true if this bridge session knows the slot holds a program */
+    used: boolean;
+}
+export interface SlotsListResult {
+    slots: SlotInfo[];
+}
+export interface SlotsMoveParams {
+    from: number;
+    to: number;
+}
+/** exactly one of slot / all */
+export interface SlotsClearParams {
+    slot?: number;
+    all?: boolean;
+}
+
 export interface SettingsUpdateParams {
     settings: Record<string, unknown>;
 }
@@ -245,7 +270,10 @@ export interface OutputParams extends DeviceScoped {
 }
 export interface ProgramStateParams extends DeviceScoped {
     state: ProgramStateValue;
+    /** "error": the program (compile/upload) or the traceback's file, absolute */
     file?: string;
+    /** "error" after a hub traceback: 1-based line in `file` */
+    line?: number;
     message?: string;
 }
 export type PlotParams = DeviceScoped &
@@ -259,7 +287,7 @@ export interface LogParams extends DeviceScoped {
     line?: number;
 }
 export interface DiagnosticParams extends DeviceScoped {
-    /** null clears all diagnostics */
+    /** null clears all diagnostics; file is absolute, line is 1-based */
     diagnostic: { file: string; line: number; message: string } | null;
 }
 export interface StatusParams extends DeviceScoped {

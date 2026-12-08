@@ -15,7 +15,9 @@ import { ConnectionManager } from '../src/communication/connection-manager';
 import { runOptions, runPhase1Async, runPhase2Async } from '../src/logic/run';
 import { hasState, onStateChange, StateProp } from '../src/logic/state';
 import { plotManager } from '../src/plot/plot';
+import { HUBOS_SPIKE_SLOTS } from '../src/spike';
 import { bridgeEvents, log } from './log';
+import { logDebug } from './overrides/debug-channel';
 import { RpcConnection, RpcError } from './rpc-connection';
 import {
     CancelProgressParams,
@@ -41,10 +43,14 @@ import {
     ScanParams,
     ScanResult,
     SettingsUpdateParams,
+    SlotsClearParams,
+    SlotsListResult,
+    SlotsMoveParams,
     StartParams,
 } from './rpc-protocol';
 import { settings } from './settings';
 import { registerBridgeStateSagas } from './state-sagas';
+import { setTracebackProgram } from './traceback';
 import { cancelProgress, setUiHandlers } from './ui';
 import {
     __clearDocumentSession,
@@ -79,12 +85,19 @@ export const IMPLEMENTED_METHODS: string[] = [
     Methods.CompileAndRun,
     Methods.Start,
     Methods.Stop,
+    Methods.SlotsList,
+    Methods.SlotsMove,
+    Methods.SlotsClear,
     Methods.SettingsUpdate,
 ];
 
 const DEVICE_FOUND_THROTTLE_MS = 2000;
 const DISCONNECT_TIMEOUT_MS = 5000;
 const LAYERS_READY_TIMEOUT_MS = 15000;
+/** wait this long after the program stops for a traceback's diagnostic before finished/error */
+const RUN_END_GRACE_MS = 150;
+
+type HubDiagnostic = { filename: string; hubName?: string; line: number; message: string };
 
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 /** Wait for p, but at most ms (the timer does not outlive the race). */
@@ -130,6 +143,11 @@ export class BridgeServer {
     };
     private running = false;
     private runBusy = false;
+    /** last traceback diagnostic of the current run (→ programState "error") */
+    private runError: HubDiagnostic | undefined;
+    private pendingEnd: NodeJS.Timeout | undefined;
+    /** per deviceId: what this bridge session knows about HubOS slots */
+    private readonly slotTables = new Map<string, Map<number, { name: string; size: number }>>();
     private scanTimer: NodeJS.Timeout | undefined;
     private lostTimer: NodeJS.Timeout | undefined;
     private cleanupPromise: Promise<void> | undefined;
@@ -223,11 +241,12 @@ export class BridgeServer {
         on('log', (message: string, file?: string, line?: number) =>
             this.notify(Notifications.Log, { message, file, line }),
         );
-        on('diagnostic', (d?: { filename: string; line: number; message: string }) =>
+        on('diagnostic', (d?: HubDiagnostic) => {
+            if (d && (this.running || this.pendingEnd)) this.runError = d;
             this.notify(Notifications.Diagnostic, {
                 diagnostic: d ? { file: d.filename, line: d.line, message: d.message } : null,
-            }),
-        );
+            });
+        });
         on('status', (s: Record<string, unknown>) => this.notify(Notifications.Status, s));
         on('refresh', (r?: { doCheckForStaleDevices?: boolean; statusOnly?: boolean }) => {
             this.notify(Notifications.Refresh, {
@@ -323,13 +342,32 @@ export class BridgeServer {
                 if (value) this.programState('uploading');
                 break;
             case StateProp.Running:
-                if (value && !this.running) this.programState('running');
-                if (!value && this.running) this.programState('finished');
+                if (value && !this.running) {
+                    this.flushRunEnd();
+                    this.runError = undefined;
+                    this.programState('running');
+                }
+                if (!value && this.running) {
+                    // the traceback's diagnostic is emitted on a timer after its last line
+                    clearTimeout(this.pendingEnd);
+                    this.pendingEnd = setTimeout(() => this.flushRunEnd(), RUN_END_GRACE_MS);
+                }
                 this.running = value;
                 break;
             default:
                 break;
         }
+    }
+
+    /** running → not running: "error" if the run printed a traceback, else "finished". */
+    private flushRunEnd() {
+        if (!this.pendingEnd) return;
+        clearTimeout(this.pendingEnd);
+        this.pendingEnd = undefined;
+        const e = this.runError;
+        this.runError = undefined;
+        if (e) this.programState('error', { file: e.filename, line: e.line, message: e.message });
+        else this.programState('finished');
     }
 
     // ------------------------------------------------------------ lifecycle
@@ -359,6 +397,7 @@ export class BridgeServer {
         this.cleanupPromise ??= (async () => {
             clearTimeout(this.scanTimer);
             clearInterval(this.lostTimer);
+            this.flushRunEnd();
             if (this.stack) {
                 try {
                     ConnectionManager.stopScanning();
@@ -414,6 +453,9 @@ export class BridgeServer {
         handle(Methods.CompileAndRun, (p: CompileAndRunParams) => this.compileAndRun(p));
         handle(Methods.Start, (p: StartParams) => this.start(p));
         handle(Methods.Stop, () => this.stop());
+        handle(Methods.SlotsList, () => this.slotsList());
+        handle(Methods.SlotsMove, (p: SlotsMoveParams) => this.slotsMove(p));
+        handle(Methods.SlotsClear, (p: SlotsClearParams) => this.slotsClear(p));
         handle(Methods.SettingsUpdate, (p: SettingsUpdateParams) => {
             this.applySettings(p.settings);
             return {};
@@ -466,16 +508,19 @@ export class BridgeServer {
         return ConnectionManager.allDevices.map((d) => deviceInfo(d.metadata));
     }
 
-    private async scan(p: ScanParams): Promise<ScanResult> {
+    private async scan(p: ScanParams | undefined): Promise<ScanResult> {
+        const action = p?.action;
+        if (action !== undefined && action !== 'start' && action !== 'stop')
+            throw new RpcError(ErrorCodes.InvalidParams, `bad scan action ${String(action)}`);
         await this.layersReady();
-        clearTimeout(this.scanTimer);
-        if (p.action === 'stop') {
+        // no action: snapshot only, scanning is left as it is
+        if (action === 'stop') {
+            clearTimeout(this.scanTimer);
             ConnectionManager.stopScanning();
-        } else {
-            if (p.action !== undefined && p.action !== 'start')
-                throw new RpcError(ErrorCodes.InvalidParams, `bad scan action ${String(p.action)}`);
+        } else if (action === 'start') {
+            clearTimeout(this.scanTimer);
             await ConnectionManager.startScanning();
-            if (p.timeoutMs !== undefined && p.timeoutMs > 0)
+            if (p?.timeoutMs !== undefined && p.timeoutMs > 0)
                 this.scanTimer = setTimeout(() => ConnectionManager.stopScanning(), p.timeoutMs);
         }
         return { scanning: hasState(StateProp.Scanning), devices: this.devices() };
@@ -581,6 +626,7 @@ export class BridgeServer {
                 }
             }
             __setActiveDocument({ fsPath: file, content, languageId: 'python' });
+            setTracebackProgram(file);
 
             const args: runOptions = { noDebug: true, slot: p.slot };
             try {
@@ -595,6 +641,11 @@ export class BridgeServer {
                 this.failRun(file, e);
                 throw new RpcError(ErrorCodes.RunError, errMessage(e), { file });
             }
+            if (client.isHubOS && args.slot !== undefined && client.id)
+                this.slotTable(client.id).set(args.slot, {
+                    name: path.basename(file),
+                    size: args.data?.byteLength ?? 0,
+                });
             return {
                 deviceId: client.id ?? '',
                 file,
@@ -621,6 +672,100 @@ export class BridgeServer {
 
     private async stop() {
         await this.requireClient().action_stop();
+        return {};
+    }
+
+    // ------------------------------------------------------------ HubOS slots
+    // Upstream src/commands/{clear-slots,move-slot}.ts minus their prompts (the
+    // IDE asks and confirms). HubOS has no slot-listing message, so slots.list
+    // reports what this bridge uploaded/moved/cleared in this session.
+
+    private requireHubOS() {
+        const client = this.requireClient();
+        if (!client.isHubOS)
+            throw new RpcError(ErrorCodes.NotSupported, `${client.deviceType} hubs have no program slots`);
+        if (this.runBusy) throw new RpcError(ErrorCodes.Busy, 'a compileAndRun is in progress');
+        return client;
+    }
+
+    private slotTable(deviceId: string) {
+        let t = this.slotTables.get(deviceId);
+        if (!t) this.slotTables.set(deviceId, (t = new Map()));
+        return t;
+    }
+
+    private static checkSlot(v: unknown, name: string): number {
+        if (typeof v !== 'number' || !Number.isInteger(v) || v < 0 || v >= HUBOS_SPIKE_SLOTS)
+            throw new RpcError(ErrorCodes.InvalidParams, `${name} must be an integer 0..${HUBOS_SPIKE_SLOTS - 1}`);
+        return v;
+    }
+
+    private slotsList(): SlotsListResult {
+        const client = this.requireClient();
+        if (!client.isHubOS)
+            throw new RpcError(ErrorCodes.NotSupported, `${client.deviceType} hubs have no program slots`);
+        const t = this.slotTable(client.id ?? '');
+        return {
+            slots: Array.from({ length: HUBOS_SPIKE_SLOTS }, (_, slot) => {
+                const e = t.get(slot);
+                return { slot, name: e?.name ?? null, size: e?.size ?? null, used: !!e };
+            }),
+        };
+    }
+
+    private async slotsMove(p: SlotsMoveParams | undefined) {
+        const client = this.requireHubOS();
+        const from = BridgeServer.checkSlot(p?.from, 'from');
+        const to = BridgeServer.checkSlot(p?.to, 'to');
+        if (from === to) throw new RpcError(ErrorCodes.InvalidParams, 'from and to must differ');
+        let ok: boolean;
+        try {
+            ok = await client.action_move_slot(from, to);
+        } catch (e) {
+            throw new RpcError(ErrorCodes.RunError, errMessage(e));
+        }
+        if (!ok) throw new RpcError(ErrorCodes.RunError, `hub did not move slot ${from} to ${to}`);
+        logDebug(`Moved program from slot ${from} to ${to}.`);
+        const t = this.slotTable(client.id ?? '');
+        const [a, b] = [t.get(from), t.get(to)];
+        t.delete(from);
+        t.delete(to);
+        if (a) t.set(to, a);
+        if (b) t.set(from, b); // assume a swap if the target held a program
+        // upstream then starts `from` to reset the hub screen; skipped: if the hub
+        // swapped programs that would run one unasked
+        return {};
+    }
+
+    private async slotsClear(p: SlotsClearParams | undefined) {
+        const hasSlot = p?.slot !== undefined && p?.slot !== null;
+        const all = p?.all === true;
+        if (hasSlot === all) throw new RpcError(ErrorCodes.InvalidParams, 'give exactly one of slot or all: true');
+        const slot = hasSlot ? BridgeServer.checkSlot(p?.slot, 'slot') : undefined;
+        const client = this.requireHubOS();
+        const t = this.slotTable(client.id ?? '');
+        let resetSlot: number | undefined;
+        try {
+            if (slot === undefined) {
+                const { completed, failed } = await client.action_clear_all_slots();
+                completed.forEach((s) => t.delete(s));
+                logDebug(`Cleared slots: ${completed.join(', ')} | Not cleared slots: ${failed.join(', ')}.`);
+                if (completed.includes(0)) resetSlot = 0;
+            } else if (await client.action_clear_slot(slot)) {
+                t.delete(slot);
+                logDebug(`Cleared slot ${slot}.`);
+                resetSlot = slot;
+            } else {
+                // upstream: not an error (the hub also refuses empty slots)
+                logDebug(`Failed to clear slot ${slot}. It may be empty or an error occurred.`);
+            }
+        } catch (e) {
+            if (e instanceof RpcError) throw e;
+            throw new RpcError(ErrorCodes.RunError, errMessage(e));
+        }
+        // upstream workaround: start the (now empty) slot to reset the hub screen to the heart
+        if (resetSlot !== undefined)
+            await client.action_start(resetSlot).catch((e: unknown) => log('debug', 'slot reset start:', e));
         return {};
     }
 }

@@ -6,6 +6,9 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- LEGO Hub run configuration and *Run Current File on Hub* (Ctrl+Alt+F5): run
+  Python programs on the hub with live output, clickable tracebacks and Stop;
+  autostart on save (`# LEGO autostart`); HubOS slot list with move/clear.
 - Add Node bridge build (`dist/bridge.js`) with a vscode API shim and a
   hardware selftest CLI (`--selftest scan|run`).
 - Bridge selftest prints a `hub-info` line (hub type, firmware) and no longer
@@ -34,6 +37,15 @@ All significant updates to the "blocklypy" extension are tracked in this file.
   plugin reconnects to the last hub once per session when it shows up.
 - Bridge prompts (choices, text input, messages with buttons) now open IDE
   dialogs.
+- Bridge: list, move and clear HubOS program slots (`slots.*`; Pybricks hubs
+  answer "not supported"), and a mock HubOS hub for tests
+  (`BLOCKLYPY_BRIDGE_MOCK=hubos`).
+- Bridge: `scan` without an action now just returns the current device list.
+- Bridge: hub tracebacks produce a diagnostic with the absolute path of the
+  project file (imported modules too, 1-based line), and a run that ends in an
+  exception reports `programState: "error"`.
+- Add multi-file hardware fixtures (`tools/hw-tests/multi/`) and an opt-in,
+  person-supervised motor stop test (`tools/hw-tests/motor-stop.py`).
 
 ### Changed
 

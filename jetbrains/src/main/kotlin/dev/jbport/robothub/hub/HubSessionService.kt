@@ -14,7 +14,10 @@ import dev.jbport.robothub.bridge.BridgeApi
 import dev.jbport.robothub.bridge.BridgeEvent
 import dev.jbport.robothub.bridge.BridgeService
 import dev.jbport.robothub.bridge.BridgeState
+import dev.jbport.robothub.bridge.DeviceInfo
+import dev.jbport.robothub.bridge.RpcErrorCodes
 import dev.jbport.robothub.bridge.RpcException
+import dev.jbport.robothub.bridge.SlotInfo
 import dev.jbport.robothub.settings.HubSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +28,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * Hub session state for the UI (tool window, status bar): device list, scanning, connection,
@@ -43,6 +48,8 @@ class HubSessionService(private val cs: CoroutineScope) {
     private var hubInfo: List<Pair<String, String>> = emptyList()
     private var statusMessage: String? = null
     private var statusClearJob: Job? = null
+    private var slots: List<SlotInfo>? = null
+    private var slotsError: String? = null
 
     private val _state = MutableStateFlow(HubUiState())
     val state: StateFlow<HubUiState> = _state.asStateFlow()
@@ -72,6 +79,15 @@ class HubSessionService(private val cs: CoroutineScope) {
         r.devices.forEach { maybeAutoConnect(it.deviceId) }
     }
 
+    private fun refreshDevices() = launchAction("Could not refresh the hub list") { api ->
+        val r = api.scan(null)
+        synchronized(lock) {
+            scanning = r.scanning
+            model.snapshot(r.devices)
+        }
+        publish()
+    }
+
     fun stopScan() = launchAction("Could not stop scanning") { api ->
         val r = api.scan("stop")
         synchronized(lock) { scanning = r.scanning }
@@ -91,6 +107,90 @@ class HubSessionService(private val cs: CoroutineScope) {
     fun stopProgram() = launchAction("Stop failed") { it.stop() }
 
     fun restartBridge() = bridge.restart()
+
+    /**
+     * For a program run: returns the connected hub, waiting for a connection in progress, or connects
+     * to the last hub when [autoConnect] is set. Throws [NoHubException] / [RpcException] otherwise.
+     */
+    suspend fun ensureConnected(autoConnect: Boolean, progress: (String) -> Unit): DeviceInfo {
+        val api = bridge.api()
+        val timeoutMs = HubSettings.getInstance().snapshot().connectionTimeoutSec.coerceAtLeast(1) * 1000L
+        connectedDevice()?.let { return it }
+        if (state.value.connection == ConnectionPhase.CONNECTING) {
+            progress("Waiting for the hub connection…")
+            withTimeoutOrNull(timeoutMs + 5_000) { state.first { it.connection != ConnectionPhase.CONNECTING } }
+            connectedDevice()?.let { return it }
+        }
+        val last = HubSettings.getInstance().snapshot().lastDeviceId
+        if (!autoConnect || last.isBlank()) throw NoHubException("No hub connected.")
+        progress("Connecting to ${last.substringAfter(':')}…")
+        this.autoConnect.onManualConnect()
+        try {
+            val r = api.connect(last, timeoutMs)
+            synchronized(lock) {
+                hubInfo = r.info
+                r.device?.let { model.found(it) }
+            }
+            publish()
+        } catch (e: RpcException) {
+            // Busy: an auto-connect started at the same moment; wait for it below.
+            if (e.code != RpcErrorCodes.BUSY) throw e
+        }
+        withTimeoutOrNull(timeoutMs + 5_000) { state.first { it.connection != ConnectionPhase.CONNECTING } }
+        return connectedDevice() ?: throw NoHubException("Could not connect to ${last.substringAfter(':')}.")
+    }
+
+    private fun connectedDevice(): DeviceInfo? =
+        state.value.takeIf { it.connection == ConnectionPhase.CONNECTED }?.activeDevice
+
+    fun refreshSlots() = launchAction("Could not list slots") { api -> loadSlots(api) }
+
+    fun moveSlot(from: Int, to: Int) = launchAction("Could not move slot $from to $to") { api ->
+        try {
+            api.slotsMove(from, to)
+        } finally {
+            loadSlots(api)
+        }
+    }
+
+    /** Clears one slot, or all of them when [slot] is null. */
+    fun clearSlot(slot: Int?) = launchAction(if (slot == null) "Could not clear the slots" else "Could not clear slot $slot") { api ->
+        try {
+            api.slotsClear(slot)
+        } finally {
+            loadSlots(api)
+        }
+    }
+
+    private suspend fun loadSlots(api: BridgeApi) {
+        if (!state.value.isHubOs) {
+            synchronized(lock) { slots = null; slotsError = null }
+            publish()
+            return
+        }
+        try {
+            val list = api.slotsList()
+            synchronized(lock) { slots = list.sortedBy { it.slot }; slotsError = null }
+        } catch (e: RpcException) {
+            synchronized(lock) {
+                when (e.code) {
+                    RpcErrorCodes.NOT_SUPPORTED, RpcErrorCodes.NOT_CONNECTED -> { slots = null; slotsError = null }
+                    else -> { slots = slots ?: emptyList(); slotsError = e.message }
+                }
+            }
+        }
+        publish()
+    }
+
+    private fun refreshSlotsQuietly() {
+        cs.launch(Dispatchers.IO) {
+            try {
+                loadSlots(bridge.api())
+            } catch (e: RpcException) {
+                thisLogger().info("Robot Hub: slots.list failed: $e")
+            }
+        }
+    }
 
     private fun doConnect(deviceId: String) = launchAction("Could not connect to the hub") { api ->
         val timeoutMs = HubSettings.getInstance().snapshot().connectionTimeoutSec.coerceAtLeast(1) * 1000L
@@ -126,6 +226,8 @@ class HubSessionService(private val cs: CoroutineScope) {
                 model.clear()
                 scanning = false
                 hubInfo = emptyList()
+                slots = null
+                slotsError = null
             }
         }
         publish()
@@ -154,11 +256,15 @@ class HubSessionService(private val cs: CoroutineScope) {
                     if (e.state != "connected") hubInfo = emptyList()
                 }
                 if (e.state == "connected") (e.device?.deviceId ?: e.deviceId)?.let { HubSettings.getInstance().rememberDevice(it) }
+                if (e.state != "connected") synchronized(lock) { slots = null; slotsError = null }
                 publish()
+                if (e.state == "connected" && state.value.isHubOs) refreshSlotsQuietly()
             }
+            // An upload changes the slot contents.
+            is BridgeEvent.ProgramState -> if (e.state == "running" && state.value.isHubOs) refreshSlotsQuietly()
             is BridgeEvent.Status -> (e.message ?: e.text)?.takeIf { it.isNotBlank() }?.let { showStatusMessage(it) }
-            // `scan` without "stop" (re)starts scanning, so only re-query while already scanning.
-            is BridgeEvent.Refresh -> if (synchronized(lock) { scanning } && !e.statusOnly) startScan()
+            // `scan` without an action returns a snapshot only (does not start scanning).
+            is BridgeEvent.Refresh -> if (!e.statusOnly) refreshDevices()
             else -> {}
         }
     }
@@ -187,6 +293,8 @@ class HubSessionService(private val cs: CoroutineScope) {
                 activeDevice = model.activeDevice,
                 hubInfo = hubInfo,
                 statusMessage = statusMessage,
+                slots = slots,
+                slotsError = slotsError,
             )
         }
     }
@@ -211,3 +319,6 @@ class HubSessionService(private val cs: CoroutineScope) {
         fun getInstance(): HubSessionService = service()
     }
 }
+
+/** No hub is connected and none could be connected automatically. */
+class NoHubException(message: String) : Exception(message)

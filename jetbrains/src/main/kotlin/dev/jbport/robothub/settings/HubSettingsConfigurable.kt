@@ -46,6 +46,13 @@ class HubSettingsConfigurable : BoundSearchableConfigurable("LEGO Hub", "dev.jbp
                     .comment("0 = never disconnect an idle hub.")
             }
         }
+        group("Running Programs") {
+            row {
+                checkBox("Run on save when the file header contains '# LEGO autostart'")
+                    .bindSelected({ pending.autostartOnSave }, { pending.autostartOnSave = it })
+                    .comment("Example first line: <code># LEGO slot:0 autostart</code>. Only while a hub is connected.")
+            }
+        }
     }
 
     override fun reset() {

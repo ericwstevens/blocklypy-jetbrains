@@ -21,7 +21,8 @@ export function log(level: LogLevel, ...args: unknown[]) {
  *
  * - 'log'        (message: string, filepath?: string, line?: number)      debug channel
  * - 'hubOutput'  (text: string, isError: boolean)                         program stdout
- * - 'diagnostic' ({ filename, line, message } | undefined to clear)       python errors
+ * - 'diagnostic' ({ filename, hubName, line, message } | undefined)      python errors
+ *                (filename absolute, line 1-based; undefined clears)
  * - 'status'     ({ show, text?, tooltip? } | { message })               status bar
  * - 'refresh'    ()                                                       tree refresh
  * - 'message'    ({ level, message })                                     notifications

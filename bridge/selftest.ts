@@ -11,10 +11,11 @@
 //       Connect to the named (or first) hub, compile + upload + start the file
 //       with the upstream runAsync() path, print `hub-info …` (firmware, hub type,
 //       Pybricks profile as software) after connecting, stream program stdout and
-//       exit when the program ends (0) or on timeout (3).
+//       exit when the program ends (0) or on timeout (3). Hub tracebacks also
+//       print `diagnostic file=<absolute path> line=<1-based> hubName=… message=…`.
 //
 // Exit codes: 0 ok, 1 error, 2 hub not found / not connected, 3 run timeout,
-// 64 usage. Selftest results go to stdout; diagnostics go to stderr.
+// 64 usage. Selftest results go to stdout; logs go to stderr.
 
 import * as fs from 'fs';
 import * as path from 'path';
@@ -33,9 +34,10 @@ import {
 import { UUIDu } from '../src/communication/utils';
 import { onStateChange, StateProp } from '../src/logic/state';
 import { loadBridgeLayers } from './layers';
-import { log, writeStdout } from './log';
+import { bridgeEvents, log, writeStdout } from './log';
 import { settings } from './settings';
 import { registerBridgeStateSagas } from './state-sagas';
+import { setTracebackProgram } from './traceback';
 import { setUiHandlers } from './ui';
 import { __setActiveDocument } from './vscode-shim';
 
@@ -52,7 +54,7 @@ type Args = {
     timeout: number | undefined;
     scanTimeout: number;
     slot: number;
-    mock: boolean;
+    mock: boolean | 'hubos';
     usb: boolean;
     ble: boolean;
 };
@@ -92,6 +94,9 @@ function parseArgs(argv: string[]): Args {
             case '--mock':
                 args.mock = true;
                 break;
+            case '--mock=hubos':
+                args.mock = 'hubos';
+                break;
             case '--no-usb':
                 args.usb = false;
                 break;
@@ -109,9 +114,9 @@ function parseArgs(argv: string[]): Args {
 }
 
 const USAGE = `usage:
-  node dist/bridge.js --selftest scan [--timeout 15] [--mock] [--no-usb] [--no-ble]
+  node dist/bridge.js --selftest scan [--timeout 15] [--mock[=hubos]] [--no-usb] [--no-ble]
   node dist/bridge.js --selftest run <file.py> [--name <hub>] [--timeout 60]
-                      [--scan-timeout 15] [--slot 0] [--mock] [--no-usb] [--no-ble]
+                      [--scan-timeout 15] [--slot 0] [--mock[=hubos]] [--no-usb] [--no-ble]
 `;
 
 // ---------------------------------------------------------------- helpers
@@ -304,6 +309,13 @@ async function run(args: Args): Promise<number> {
         });
     });
 
+    bridgeEvents.on('diagnostic', (d?: { filename: string; hubName: string; line: number; message: string }) => {
+        if (d)
+            writeStdout(
+                `diagnostic file=${q(d.filename)} line=${d.line} hubName=${q(d.hubName)} message=${q(d.message)}\n`,
+            );
+    });
+    setTracebackProgram(file);
     __setActiveDocument({ fsPath: file, content, languageId: 'python' });
     let code = EXIT_OK;
     try {

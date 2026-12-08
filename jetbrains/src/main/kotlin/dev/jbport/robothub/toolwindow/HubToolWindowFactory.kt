@@ -17,11 +17,15 @@ import com.intellij.ui.ColoredListCellRenderer
 import com.intellij.ui.DoubleClickListener
 import com.intellij.ui.EditorNotificationPanel
 import com.intellij.ui.JBColor
+import com.intellij.ui.JBSplitter
+import com.intellij.ui.PopupHandler
+import com.intellij.ui.TitledSeparator
 import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBList
 import com.intellij.ui.content.ContentFactory
 import dev.jbport.robothub.bridge.DeviceInfo
+import dev.jbport.robothub.bridge.SlotInfo
 import dev.jbport.robothub.hub.BridgeStatus
 import dev.jbport.robothub.hub.ConnectionPhase
 import dev.jbport.robothub.hub.DeviceEntry
@@ -56,6 +60,10 @@ class HubPanel : SimpleToolWindowPanel(true, true), UiDataProvider, Disposable {
     private val listModel = CollectionListModel<DeviceEntry>()
     private val list = JBList(listModel)
     private val banner = EditorNotificationPanel(EditorNotificationPanel.Status.Error)
+    private val slotModel = CollectionListModel<SlotInfo>()
+    private val slotList = JBList(slotModel)
+    private val slotsPanel = JPanel(BorderLayout())
+    private val splitter = JBSplitter(true, "dev.jbport.robothub.slotsSplitter", 0.6f)
 
     init {
         list.selectionMode = ListSelectionModel.SINGLE_SELECTION
@@ -80,10 +88,12 @@ class HubPanel : SimpleToolWindowPanel(true, true), UiDataProvider, Disposable {
         val toolbar = ActionManager.getInstance().createActionToolbar("RobotHubToolWindow", group, true)
         toolbar.targetComponent = this
         setToolbar(toolbar.component)
+        splitter.firstComponent = ScrollPaneFactory.createScrollPane(list, true)
         setContent(JPanel(BorderLayout()).apply {
             add(banner, BorderLayout.NORTH)
-            add(ScrollPaneFactory.createScrollPane(list, true), BorderLayout.CENTER)
+            add(splitter, BorderLayout.CENTER)
         })
+        initSlots()
 
         session.observe(this, ::render)
     }
@@ -110,11 +120,45 @@ class HubPanel : SimpleToolWindowPanel(true, true), UiDataProvider, Disposable {
             else -> "Click Scan to look for hubs"
         }
         list.repaint()
+        renderSlots(s)
         ActivityTracker.getInstance().inc() // refresh toolbar enablement
+    }
+
+    /** HubOS "Slots" section: hidden for Pybricks hubs and while disconnected. */
+    private fun initSlots() {
+        slotList.selectionMode = ListSelectionModel.SINGLE_SELECTION
+        slotList.cellRenderer = SlotRenderer()
+        slotList.emptyText.text = "Loading slots…"
+        PopupHandler.installPopupMenu(slotList, SLOTS_GROUP, "RobotHubSlots")
+        val group = ActionManager.getInstance().getAction(SLOTS_GROUP) as ActionGroup
+        val toolbar = ActionManager.getInstance().createActionToolbar("RobotHubSlotsToolbar", group, true)
+        toolbar.targetComponent = this
+        val header = JPanel(BorderLayout()).apply {
+            add(TitledSeparator("Slots"), BorderLayout.CENTER)
+            add(toolbar.component, BorderLayout.EAST)
+        }
+        slotsPanel.add(header, BorderLayout.NORTH)
+        slotsPanel.add(ScrollPaneFactory.createScrollPane(slotList, true), BorderLayout.CENTER)
+    }
+
+    private fun renderSlots(s: HubUiState) {
+        val show = s.isHubOs
+        if (show && splitter.secondComponent == null) splitter.secondComponent = slotsPanel
+        if (!show && splitter.secondComponent != null) splitter.secondComponent = null
+        if (!show) return
+        val slots = s.slots.orEmpty()
+        if (slotModel.items != slots) {
+            val selected = slotList.selectedValue?.slot
+            slotModel.replaceAll(slots)
+            val index = slots.indexOfFirst { it.slot == selected }
+            if (index >= 0) slotList.selectedIndex = index
+        }
+        slotList.emptyText.text = s.slotsError?.let { "Slots unavailable: $it" } ?: if (s.slots == null) "Loading slots…" else "No slots"
     }
 
     override fun uiDataSnapshot(sink: DataSink) {
         sink[SELECTED_DEVICE] = list.selectedValue?.info
+        sink[SELECTED_SLOT] = slotList.selectedValue
     }
 
     override fun dispose() {}
@@ -135,7 +179,28 @@ class HubPanel : SimpleToolWindowPanel(true, true), UiDataProvider, Disposable {
         }
     }
 
+    private class SlotRenderer : ColoredListCellRenderer<SlotInfo>() {
+        override fun customizeCellRenderer(list: JList<out SlotInfo>, value: SlotInfo?, index: Int, selected: Boolean, hasFocus: Boolean) {
+            val slot = value ?: return
+            append("%2d  ".format(slot.slot), SimpleTextAttributes.GRAYED_ATTRIBUTES)
+            if (slot.used) {
+                append(slot.name?.takeIf { it.isNotBlank() } ?: "(unnamed)", SimpleTextAttributes.REGULAR_ATTRIBUTES)
+                slot.size?.let { append("  ${formatSize(it)}", SimpleTextAttributes.GRAYED_SMALL_ATTRIBUTES) }
+            } else {
+                // HubOS cannot list slots: the bridge only knows what it uploaded, moved or cleared.
+                append("—", SimpleTextAttributes.GRAYED_ATTRIBUTES)
+                toolTipText = "No program uploaded from this IDE session (the hub may still hold one)"
+                return
+            }
+            toolTipText = null
+        }
+
+        private fun formatSize(bytes: Int) = if (bytes < 1024) "$bytes B" else "%.1f KB".format(bytes / 1024.0)
+    }
+
     companion object {
+        const val SLOTS_GROUP = "dev.jbport.robothub.SlotsGroup"
+        val SELECTED_SLOT: DataKey<SlotInfo> = DataKey.create("dev.jbport.robothub.selectedSlot")
         const val TOOLBAR_GROUP = "dev.jbport.robothub.HubToolbar"
         val SELECTED_DEVICE: DataKey<DeviceInfo> = DataKey.create("dev.jbport.robothub.selectedDevice")
         private val CONNECTED_ATTRIBUTES = SimpleTextAttributes(SimpleTextAttributes.STYLE_PLAIN, JBColor(0x2E7D32, 0x6CC070))

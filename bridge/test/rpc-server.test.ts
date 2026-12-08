@@ -195,9 +195,6 @@ describe('BridgeServer with the mock hub', () => {
     });
 
     it.each([
-        Methods.SlotsList,
-        Methods.SlotsMove,
-        Methods.SlotsClear,
         Methods.ReplOpen,
         Methods.ReplWrite,
         Methods.ReplClose,
@@ -208,9 +205,22 @@ describe('BridgeServer with the mock hub', () => {
         expect((await peer.request(method)).error?.code).toBe(ErrorCodes.NotImplemented);
     });
 
-    it('compileAndRun before connect is NotConnected', async () => {
+    it('compileAndRun and slots.* before connect are NotConnected', async () => {
         const r = await peer.request('compileAndRun', { file: path.join(dir, 'main.py') });
         expect(r.error?.code).toBe(ErrorCodes.NotConnected);
+        expect((await peer.request('slots.list', {})).error?.code).toBe(ErrorCodes.NotConnected);
+    });
+
+    it('scan without action returns a snapshot and leaves scanning as it is', async () => {
+        expect((await peer.request('scan', { action: 'stop' })).result.scanning).toBe(false);
+        const since = peer.received.length;
+        const r = await peer.request('scan', {});
+        expect(r.result.scanning).toBe(false);
+        expect(Array.isArray(r.result.devices)).toBe(true);
+        expect((await peer.request('scan')).result.scanning).toBe(false);
+        await new Promise((res) => setTimeout(res, 50));
+        expect(peer.received.slice(since).some((m) => m.method === 'scanState')).toBe(false);
+        expect((await peer.request('scan', { action: 'bogus' })).error?.code).toBe(ErrorCodes.InvalidParams);
     });
 
     it('scan finds the mock hub (deviceFound)', async () => {
@@ -285,6 +295,46 @@ describe('BridgeServer with the mock hub', () => {
         expect(all).toContain('fs.read main');
         expect(all).toContain('disk helper'); // fs.read → null: disk
         await peer.find((m) => m.method === 'programState' && m.params.state === 'finished', 5000, since);
+    });
+
+    it('a hub traceback maps to the local module: diagnostic + programState "error"', async () => {
+        const main = path.join(dir, 'main.py');
+        const helper = path.join(dir, 'helper.py');
+        const since = peer.received.length;
+        const r = await peer.request(
+            'compileAndRun',
+            {
+                file: main,
+                documents: [
+                    { path: main, text: 'import helper\nprint("x")\nhelper.boom()\n' },
+                    { path: helper, text: 'def boom():\n    raise ValueError("test traceback")\n' },
+                ],
+            },
+            15000,
+        );
+        expect(r.error).toBeUndefined();
+        const end = await peer.find(
+            (m) => m.method === 'programState' && ['finished', 'error'].includes(m.params.state),
+            5000,
+            since,
+        );
+        expect(end.params).toMatchObject({ state: 'error', file: helper, line: 2, message: 'ValueError: test traceback' });
+        const after = peer.received.slice(since);
+        const out = after.filter((m) => m.method === 'stdout').map((m) => m.params.text).join('');
+        expect(out).toContain('  File "main.py", line 3, in <module>\n  File "helper.py", line 2, in boom\n');
+        const diags = after.filter((m) => m.method === 'diagnostic' && m.params.diagnostic);
+        expect(diags.map((m) => m.params.diagnostic)).toEqual([
+            { file: helper, line: 2, message: 'ValueError: test traceback' },
+        ]);
+    });
+
+    it('slots.* on a hub without slots is NotSupported', async () => {
+        for (const [m, p] of [
+            ['slots.list', {}],
+            ['slots.move', { from: 0, to: 1 }],
+            ['slots.clear', { all: true }],
+        ] as const)
+            expect((await peer.request(m, p)).error?.code).toBe(ErrorCodes.NotSupported);
     });
 
     it('a compile failure is CompileError plus stderr and programState "error"', async () => {

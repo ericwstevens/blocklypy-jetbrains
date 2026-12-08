@@ -20,6 +20,11 @@ data class HubSettingsState(
     var connectionTimeoutSec: Int = 15,
     var deviceVisibilityTimeoutSec: Int = 10,
     var idleDisconnectTimeoutSec: Int = 0,
+    /**
+     * Run a `.py` file on save when its header says `# LEGO autostart` (upstream feature flag
+     * `blocklypy-vscode.feature-flags` ▸ `autostart-on-magicheader`, IDE-side only).
+     */
+    var autostartOnSave: Boolean = true,
 )
 
 /** App-level settings (one bridge and one hub connection per IDE). */

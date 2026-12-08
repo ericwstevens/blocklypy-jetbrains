@@ -20,11 +20,66 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /** Full session against `node dist/bridge.js --mock` (scripted mock hub, no Bluetooth). */
 class MockBridgeIntegrationTest {
+    private val root = File(System.getProperty("jbport.repo.root") ?: "..").absoluteFile
+
     @Test
-    fun mockSession() {
-        val root = File(System.getProperty("jbport.repo.root") ?: "..").absoluteFile
-        val script = File(root, "dist/bridge.js")
+    fun mockSession() = session("1") { api, events ->
         val program = File(root, "tools/hw-tests/hello.py")
+        val text = program.readText() + "\n# unsaved buffer\n"
+        val run = api.compileAndRun(program.path, documents = listOf(DocumentText(program.path, text)))
+        assertTrue("size ${run.size}", (run.size ?: 0) > 0)
+        val end = waitFor(events) { it is BridgeEvent.ProgramState && it.state in setOf("finished", "error") }
+        assertEquals("finished", (end as BridgeEvent.ProgramState).state)
+        delay(500) // trailing stdout
+        val out = events.filterIsInstance<BridgeEvent.Stdout>().joinToString("") { it.text }
+        assertTrue("stdout: $out", out.contains("[mock hub] program finished"))
+        val notSupported = runCatching { api.slotsList() }.exceptionOrNull() as? RpcException
+        assertEquals(RpcErrorCodes.NOT_SUPPORTED, notSupported?.code)
+    }
+
+    /** Multi-file program whose traceback spans two files: `diagnostic` + `programState: error`, 1-based line. */
+    @Test
+    fun mockTraceback() = session("1") { api, events ->
+        val program = File(root, "tools/hw-tests/multi/fail.py")
+        assumeTrue("fixture missing", program.isFile)
+        api.compileAndRun(program.path, documents = emptyList())
+        val end = waitFor(events) { it is BridgeEvent.ProgramState && it.state in setOf("finished", "error") } as BridgeEvent.ProgramState
+        assertEquals("error", end.state)
+        val diag = events.filterIsInstance<BridgeEvent.Diagnostic>().mapNotNull { it.diagnostic }.last()
+        assertTrue("diagnostic $diag", diag.message.contains("ValueError"))
+        val out = events.filterIsInstance<BridgeEvent.Stdout>().joinToString("") { it.text }
+        val frames = out.lines().mapNotNull { dev.jbport.robothub.run.TracebackLinks.parse(it) }
+        assertTrue("traceback frames in: $out", frames.isNotEmpty())
+        // Every frame resolves against the run file's directory.
+        frames.forEach { f ->
+            val resolved = dev.jbport.robothub.run.TracebackLinks.resolve(f.name, program.toPath(), listOf(root.toPath())) { it.toFile().isFile }
+            assertTrue("unresolved frame ${f.name}", resolved != null)
+        }
+        assertTrue("absolute ${diag.file}", File(diag.file).isAbsolute)
+        assertTrue("diagnostic file ${diag.file}", File(diag.file).isFile)
+        assertEquals(File(program.parentFile, "fail.py").canonicalPath, File(diag.file).canonicalPath)
+        assertEquals(9, diag.line)
+    }
+
+    @Test
+    fun mockHubOsSlots() = session("hubos") { api, events ->
+        val program = File(root, "tools/hw-tests/hello.py")
+        val run = api.compileAndRun(program.path, slot = 3, documents = emptyList())
+        assertEquals(3, run.slot)
+        waitFor(events) { it is BridgeEvent.ProgramState && it.state in setOf("finished", "error") }
+        var slots = api.slotsList()
+        assertEquals(20, slots.size)
+        assertTrue(slots.first { it.slot == 3 }.used)
+        api.slotsMove(3, 7)
+        slots = api.slotsList()
+        assertTrue(slots.first { it.slot == 7 }.used)
+        api.slotsClear(7)
+        api.slotsClear(null)
+        assertTrue(api.slotsList().none { it.used })
+    }
+
+    private fun session(mock: String, block: suspend (BridgeApi, List<BridgeEvent>) -> Unit) {
+        val script = File(root, "dist/bridge.js")
         val node = BridgeLocator.findNode()
         assumeTrue("node not found", node != null)
         assumeTrue("dist/bridge.js missing (npm run build:bridge)", script.isFile)
@@ -34,8 +89,8 @@ class MockBridgeIntegrationTest {
         val bridgeRequests = CopyOnWriteArrayList<String>()
         val stderr = CopyOnWriteArrayList<String>()
         val proc = BridgeProcess.start(
-            node!!, script, listOf("--mock"), scope,
-            env = mapOf("BLOCKLYPY_BRIDGE_MOCK" to "1"),
+            node!!, script, listOf(if (mock == "1") "--mock" else "--mock=$mock"), scope,
+            env = mapOf("BLOCKLYPY_BRIDGE_MOCK" to mock),
             onRequest = { method, _ ->
                 bridgeRequests += method
                 when (method) {
@@ -63,14 +118,7 @@ class MockBridgeIntegrationTest {
                     assertEquals(device.deviceId, connected.device?.deviceId)
                     waitFor(events) { it is BridgeEvent.ConnectionState && it.state == "connected" }
 
-                    val text = program.readText() + "\n# unsaved buffer\n"
-                    val run = api.compileAndRun(program.path, documents = listOf(DocumentText(program.path, text)))
-                    assertTrue("size ${run.size}", (run.size ?: 0) > 0)
-                    val end = waitFor(events) { it is BridgeEvent.ProgramState && it.state in setOf("finished", "error") }
-                    assertEquals("finished", (end as BridgeEvent.ProgramState).state)
-                    delay(500) // trailing stdout
-                    val out = events.filterIsInstance<BridgeEvent.Stdout>().joinToString("") { it.text }
-                    assertTrue("stdout: $out", out.contains("[mock hub] program finished"))
+                    block(api, events)
 
                     api.disconnect()
                     assertEquals(0, proc.shutdown())
