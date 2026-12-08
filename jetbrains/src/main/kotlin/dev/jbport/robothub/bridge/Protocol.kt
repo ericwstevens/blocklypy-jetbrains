@@ -59,7 +59,16 @@ sealed class BridgeEvent {
     data class ConnectionState(override val deviceId: String?, val state: String, val device: DeviceInfo?) : BridgeEvent()
     data class Stdout(override val deviceId: String?, val text: String) : BridgeEvent()
     data class Stderr(override val deviceId: String?, val text: String) : BridgeEvent()
-    data class ProgramState(override val deviceId: String?, val state: String, val file: String?, val message: String?) : BridgeEvent()
+    /** [mode] is "program" (also when the bridge omits it) or "repl". */
+    data class ProgramState(
+        override val deviceId: String?,
+        val state: String,
+        val file: String?,
+        val message: String?,
+        val mode: String = MODE_PROGRAM,
+    ) : BridgeEvent() {
+        val isRepl get() = mode == MODE_REPL
+    }
     data class Plot(
         override val deviceId: String?,
         val kind: String,
@@ -86,6 +95,9 @@ sealed class BridgeEvent {
     data class Unknown(override val deviceId: String?, val method: String, val params: JsonElement?) : BridgeEvent()
 
     companion object {
+        const val MODE_PROGRAM = "program"
+        const val MODE_REPL = "repl"
+
         fun parse(method: String, params: JsonElement?): BridgeEvent {
             val p = params.asObject()
             val dev = p.str("deviceId")
@@ -96,7 +108,7 @@ sealed class BridgeEvent {
                 "connectionState" -> ConnectionState(dev, p.str("state") ?: "", DeviceInfo.parse(p["device"]))
                 "stdout" -> Stdout(dev, p.str("text") ?: "")
                 "stderr" -> Stderr(dev, p.str("text") ?: "")
-                "programState" -> ProgramState(dev, p.str("state") ?: "", p.str("file"), p.str("message"))
+                "programState" -> ProgramState(dev, p.str("state") ?: "", p.str("file"), p.str("message"), p.str("mode") ?: MODE_PROGRAM)
                 "plot" -> Plot(
                     dev, p.str("kind") ?: "",
                     (p["columns"] as? JsonArray)?.map { (it as? JsonPrimitive)?.contentOrNull ?: "" },
@@ -227,6 +239,25 @@ class BridgeApi(val connection: RpcConnection) {
         connection.request("slots.clear", buildJsonObject {
             if (slot != null) put("slot", slot) else put("all", true)
         }, 60_000)
+    }
+
+    /** Starts the hub's interactive REPL; output arrives as `stdout`, state as `programState` with mode "repl". */
+    suspend fun replOpen() {
+        connection.request("repl.open", JsonObject(emptyMap()), 30_000)
+    }
+
+    /** [text] exactly as typed plus "\n"; Ctrl-C = "\u0003", Ctrl-D = "\u0004". */
+    suspend fun replWrite(text: String) {
+        connection.request("repl.write", buildJsonObject { put("text", text) })
+    }
+
+    suspend fun replClose() {
+        connection.request("repl.close", JsonObject(emptyMap()), 30_000)
+    }
+
+    /** Input for the running program; same conventions as [replWrite]. Fails with NotRunning (-32014). */
+    suspend fun stdinWrite(text: String) {
+        connection.request("stdin.write", buildJsonObject { put("text", text) })
     }
 
     /** Full setting keys; [JsonNull] resets to default. */

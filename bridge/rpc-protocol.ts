@@ -59,6 +59,8 @@ export const ErrorCodes = {
     ConnectFailed: -32012,
     /** the connected hub cannot do this (e.g. slots.* on a Pybricks hub) */
     NotSupported: -32013,
+    /** repl.write / stdin.write while no program or REPL is running */
+    NotRunning: -32014,
     CompileError: -32020,
     RunError: -32021,
     FileNotFound: -32030,
@@ -84,6 +86,7 @@ export const Methods = {
     ReplOpen: 'repl.open',
     ReplWrite: 'repl.write',
     ReplClose: 'repl.close',
+    StdinWrite: 'stdin.write',
     Convert: 'convert',
     AnalyzeImports: 'analyzeImports',
     Autodetect: 'autodetect',
@@ -140,6 +143,8 @@ export interface DeviceInfo {
 
 export type ConnectionStateValue = 'connecting' | 'connected' | 'disconnected';
 export type ProgramStateValue = 'compiling' | 'uploading' | 'running' | 'finished' | 'error';
+/** what is (or was) running: a user program or the interactive REPL */
+export type ProgramMode = 'program' | 'repl';
 
 export interface OpenDocument {
     path: string;
@@ -244,6 +249,11 @@ export interface SlotsClearParams {
     all?: boolean;
 }
 
+/** repl.write / stdin.write: what the user typed plus "\n" (Ctrl-C "\u0003", Ctrl-D "\u0004") */
+export interface InputWriteParams {
+    text: string;
+}
+
 export interface SettingsUpdateParams {
     settings: Record<string, unknown>;
 }
@@ -270,6 +280,8 @@ export interface OutputParams extends DeviceScoped {
 }
 export interface ProgramStateParams extends DeviceScoped {
     state: ProgramStateValue;
+    /** "repl" for the interactive REPL (repl.open), else "program" */
+    mode: ProgramMode;
     /** "error": the program (compile/upload) or the traceback's file, absolute */
     file?: string;
     /** "error" after a hub traceback: 1-based line in `file` */

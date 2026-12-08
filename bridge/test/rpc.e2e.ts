@@ -7,10 +7,13 @@
 // Options: --hub <name>  --file <program.py> (default tools/hw-tests/hello.py)
 //          --bridge <dist/bridge.js>  --scan-timeout <s> (15)  --run-timeout <s> (60)
 //          --verbose (relay bridge stderr live)
+//          --repl (also run the repl + stdin steps)  --no-multi (skip multiFile + traceback)
 // Steps: initialize → ping → notImplemented → scan → connect → compileAndRun
 // (stdout until programState "finished") → slots (NotSupported unless HubOS) →
 // multiFile (tools/hw-tests/multi/main.py) → traceback (multi/fail.py: diagnostic
-// + programState "error" with absolute paths) → disconnect → shutdown → exit 0.
+// + programState "error" with absolute paths) → [--repl: repl (open, `1+1` → 2,
+// battery voltage, close) → stdin (tools/hw-tests/echo-input.py via stdin.write)]
+// → disconnect → shutdown → exit 0.
 // Prints PASS/FAIL per step and a summary; exit code 0 only if all passed.
 
 import { ChildProcess, spawn } from 'child_process';
@@ -35,6 +38,8 @@ interface Args {
     scanTimeout: number;
     runTimeout: number;
     verbose: boolean;
+    repl: boolean;
+    multi: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -45,11 +50,15 @@ function parseArgs(argv: string[]): Args {
         scanTimeout: 15,
         runTimeout: 60,
         verbose: false,
+        repl: false,
+        multi: true,
     };
     for (let i = 0; i < argv.length; i++) {
         const v = argv[i];
         if (v === '--mock') a.mock = true;
         else if (v === '--verbose') a.verbose = true;
+        else if (v === '--repl') a.repl = true;
+        else if (v === '--no-multi') a.multi = false;
         else if (v === '--hub') a.hub = argv[++i];
         else if (v === '--file') a.file = path.resolve(argv[++i]);
         else if (v === '--bridge') a.bridge = path.resolve(argv[++i]);
@@ -271,12 +280,12 @@ async function main(): Promise<number> {
             return '';
         })) &&
         (await step('notImplemented', async () => {
-            const err: RpcErrorObject = await client.request('repl.open').then(
+            const err: RpcErrorObject = await client.request('convert').then(
                 () => ({ code: 0, message: 'resolved' }),
                 (e: RpcErrorObject) => e,
             );
-            expect(err.code === ErrorCodes.NotImplemented, `repl.open → ${err.code} ${err.message}`);
-            return `repl.open → ${err.code}`;
+            expect(err.code === ErrorCodes.NotImplemented, `convert → ${err.code} ${err.message}`);
+            return `convert → ${err.code}`;
         }));
 
     ok =
@@ -361,6 +370,7 @@ async function main(): Promise<number> {
             return `slots.list → ${res.code} NotSupported (${deviceOs})`;
         }));
 
+    if (args.multi)
     ok =
         ok &&
         (await step('multiFile', async () => {
@@ -371,6 +381,7 @@ async function main(): Promise<number> {
             return `${r.size} bytes`;
         }));
 
+    if (args.multi)
     ok =
         ok &&
         (await step('traceback', async () => {
@@ -384,6 +395,138 @@ async function main(): Promise<number> {
             if (!args.mock) expect(/File "helper\.py", line \d+/.test(out), 'no helper.py frame in stdout');
             return `${path.relative(ROOT, end.file)}:${end.line} ${end.message}`;
         }));
+
+    /** stdout text received since `since` */
+    const stdoutSince = (since: number) =>
+        client.notifications
+            .filter((n) => n.at >= since && n.method === 'stdout')
+            .map((n) => n.params.text as string)
+            .join('');
+    /** wait until stdout since `since` matches re */
+    const waitStdout = async (re: RegExp, since: number, timeoutMs: number) => {
+        const deadline = Date.now() + timeoutMs;
+        while (!re.test(stdoutSince(since)) && Date.now() < deadline) await sleep(50);
+        return re.test(stdoutSince(since));
+    };
+    const errorOf = (p: Promise<Json>) =>
+        p.then(
+            () => ({ code: 0, message: 'resolved' }) as RpcErrorObject,
+            (e: RpcErrorObject) => e,
+        );
+
+    if (args.repl) {
+        ok =
+            ok &&
+            (await step('repl', async () => {
+                const notRunning = await errorOf(
+                    client.request('repl.write', { text: '1\n' }),
+                );
+                expect(
+                    notRunning.code === ErrorCodes.NotRunning,
+                    `repl.write before open → ${notRunning.code}`,
+                );
+                const since = Date.now();
+                await client.request('repl.open', {}, 20000);
+                const run = await client.waitFor(
+                    (n) => n.method === 'programState' && n.params.state === 'running',
+                    5000,
+                    since,
+                );
+                expect(
+                    run?.params.mode === 'repl',
+                    `programState running mode ${run?.params.mode}`,
+                );
+                expect(await waitStdout(/>>> /, since, 5000), 'no ">>> " prompt');
+                const busy = await errorOf(client.request('repl.open'));
+                expect(
+                    busy.code === ErrorCodes.Busy,
+                    `second repl.open → ${busy.code}`,
+                );
+
+                const t1 = Date.now();
+                await client.request('repl.write', { text: '1+1\n' });
+                expect(await waitStdout(/^2\r?$/m, t1, 5000), '`1+1` did not print 2');
+                const t2 = Date.now();
+                await client.request('repl.write', {
+                    text: 'from pybricks.hubs import PrimeHub; hub = PrimeHub(); print(hub.battery.voltage())\n',
+                });
+                expect(
+                    await waitStdout(/^\d{3,5}\r?$/m, t2, 8000),
+                    'battery voltage did not print a number',
+                );
+                const mv = /^(\d{3,5})\r?$/m.exec(stdoutSince(t2))![1];
+                await sleep(700); // trailing ">>> " prompt (partial lines flush after 500 ms)
+
+                const t3 = Date.now();
+                await client.request('repl.close', {}, 10000);
+                const fin = await client.waitFor(
+                    (n) =>
+                        n.method === 'programState' &&
+                        ['finished', 'error'].includes(n.params.state),
+                    10000,
+                    t3,
+                );
+                expect(
+                    fin?.params.state === 'finished' && fin.params.mode === 'repl',
+                    `end ${JSON.stringify(fin?.params)}`,
+                );
+                for (const line of stdoutSince(since).split('\n').filter(Boolean))
+                    log(`  repl| ${JSON.stringify(line)}`);
+                const after = await errorOf(
+                    client.request('repl.write', { text: '1\n' }),
+                );
+                expect(
+                    after.code === ErrorCodes.NotRunning,
+                    `repl.write after close → ${after.code}`,
+                );
+                return `1+1 → 2, battery ${mv} mV, finished (mode repl)`;
+            }));
+
+        ok =
+            ok &&
+            (await step('stdin', async () => {
+                const notRunning = await errorOf(
+                    client.request('stdin.write', { text: 'x\n' }),
+                );
+                expect(
+                    notRunning.code === ErrorCodes.NotRunning,
+                    `stdin.write while idle → ${notRunning.code}`,
+                );
+                const file = path.join(ROOT, 'tools/hw-tests/echo-input.py');
+                const since = Date.now();
+                await client.request('compileAndRun', { file, documents: [] }, 120000);
+                expect(await waitStdout(/name\? /, since, 15000), 'no "name? " prompt');
+                const replWrite = await errorOf(
+                    client.request('repl.write', { text: 'x\n' }),
+                );
+                expect(
+                    replWrite.code === ErrorCodes.NotRunning,
+                    `repl.write during a program → ${replWrite.code}`,
+                );
+                await client.request('stdin.write', { text: 'Ruby\n' });
+                const end = await client.waitFor(
+                    (n) =>
+                        n.method === 'programState' &&
+                        ['finished', 'error'].includes(n.params.state),
+                    args.runTimeout * 1000,
+                    since,
+                );
+                expect(end, 'program did not finish');
+                await sleep(1000);
+                const out = stdoutSince(since);
+                for (const line of out.split('\n').filter(Boolean))
+                    log(`  stdout| ${JSON.stringify(line)}`);
+                expect(
+                    end.params.state === 'finished' && end.params.mode === 'program',
+                    `end ${JSON.stringify(end.params)}`,
+                );
+                expect(
+                    args.mock ? /input: Ruby/.test(out) : /hello Ruby/.test(out),
+                    'echo of "Ruby" missing',
+                );
+                return 'input() got "Ruby"';
+            }));
+    }
 
     const connected = results.some((r) => r.step === 'connect' && r.ok);
     if (connected)

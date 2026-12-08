@@ -11,6 +11,8 @@ import * as path from 'path';
 import type { Readable, Writable } from 'stream';
 import { DeviceMetadata } from '../src/communication';
 import { BaseLayer } from '../src/communication/layers/base-layer';
+import { StartMode } from '../src/communication/clients/base-client';
+import { BuiltinProgramId } from '../src/pybricks/ble-pybricks-service/protocol';
 import { ConnectionManager } from '../src/communication/connection-manager';
 import { runOptions, runPhase1Async, runPhase2Async } from '../src/logic/run';
 import { hasState, onStateChange, StateProp } from '../src/logic/state';
@@ -32,12 +34,14 @@ import {
     ErrorCodes,
     FsReadResult,
     InitializeParams,
+    InputWriteParams,
     InitializeResult,
     InputBoxResult,
     MessageResult,
     Methods,
     Notifications,
     PROTOCOL_VERSION,
+    ProgramMode,
     ProgramStateValue,
     QuickPickResult,
     ScanParams,
@@ -49,6 +53,7 @@ import {
     StartParams,
 } from './rpc-protocol';
 import { settings } from './settings';
+import { supportsRepl, supportsStdin, writeHubInput } from './stdin';
 import { registerBridgeStateSagas } from './state-sagas';
 import { setTracebackProgram } from './traceback';
 import { cancelProgress, setUiHandlers } from './ui';
@@ -88,6 +93,10 @@ export const IMPLEMENTED_METHODS: string[] = [
     Methods.SlotsList,
     Methods.SlotsMove,
     Methods.SlotsClear,
+    Methods.ReplOpen,
+    Methods.ReplWrite,
+    Methods.ReplClose,
+    Methods.StdinWrite,
     Methods.SettingsUpdate,
 ];
 
@@ -96,6 +105,8 @@ const DISCONNECT_TIMEOUT_MS = 5000;
 const LAYERS_READY_TIMEOUT_MS = 15000;
 /** wait this long after the program stops for a traceback's diagnostic before finished/error */
 const RUN_END_GRACE_MS = 150;
+/** repl.open waits this long for the hub to report the REPL running */
+const REPL_START_TIMEOUT_MS = 5000;
 
 type HubDiagnostic = { filename: string; hubName?: string; line: number; message: string };
 
@@ -143,6 +154,12 @@ export class BridgeServer {
     };
     private running = false;
     private runBusy = false;
+    /** what the current (or last) run is: set when it starts running */
+    private runMode: ProgramMode = 'program';
+    /** repl.open sent the start command; the next "running" is the REPL */
+    private replPending = false;
+    /** serialises stdin writes so chunks of concurrent requests do not interleave */
+    private inputQueue: Promise<unknown> = Promise.resolve();
     /** last traceback diagnostic of the current run (→ programState "error") */
     private runError: HubDiagnostic | undefined;
     private pendingEnd: NodeJS.Timeout | undefined;
@@ -318,8 +335,8 @@ export class BridgeServer {
         }
     }
 
-    private programState(state: ProgramStateValue, extra: Record<string, unknown> = {}) {
-        this.notify(Notifications.ProgramState, { state, ...extra });
+    private programState(state: ProgramStateValue, extra: Record<string, unknown> = {}, mode: ProgramMode = 'program') {
+        this.notify(Notifications.ProgramState, { state, mode, ...extra });
     }
 
     private handleState(prop: StateProp, value: boolean) {
@@ -345,7 +362,10 @@ export class BridgeServer {
                 if (value && !this.running) {
                     this.flushRunEnd();
                     this.runError = undefined;
-                    this.programState('running');
+                    const repl = this.replPending || ConnectionManager.client?.slot === BuiltinProgramId.REPL;
+                    this.replPending = false;
+                    this.runMode = repl ? 'repl' : 'program';
+                    this.programState('running', {}, this.runMode);
                 }
                 if (!value && this.running) {
                     // the traceback's diagnostic is emitted on a timer after its last line
@@ -365,9 +385,13 @@ export class BridgeServer {
         clearTimeout(this.pendingEnd);
         this.pendingEnd = undefined;
         const e = this.runError;
+        const mode = this.runMode;
         this.runError = undefined;
-        if (e) this.programState('error', { file: e.filename, line: e.line, message: e.message });
-        else this.programState('finished');
+        this.runMode = 'program';
+        // a traceback typed into the REPL does not end the REPL
+        if (e && mode === 'program')
+            this.programState('error', { file: e.filename, line: e.line, message: e.message }, mode);
+        else this.programState('finished', {}, mode);
     }
 
     // ------------------------------------------------------------ lifecycle
@@ -463,6 +487,10 @@ export class BridgeServer {
         handle(Methods.SlotsList, () => this.slotsList());
         handle(Methods.SlotsMove, (p: SlotsMoveParams) => this.slotsMove(p));
         handle(Methods.SlotsClear, (p: SlotsClearParams) => this.slotsClear(p));
+        handle(Methods.ReplOpen, () => this.replOpen());
+        handle(Methods.ReplWrite, (p: InputWriteParams) => this.writeInput(p, true));
+        handle(Methods.ReplClose, () => this.replClose());
+        handle(Methods.StdinWrite, (p: InputWriteParams) => this.writeInput(p, false));
         handle(Methods.SettingsUpdate, (p: SettingsUpdateParams) => {
             this.applySettings(p.settings);
             return {};
@@ -679,6 +707,57 @@ export class BridgeServer {
 
     private async stop() {
         await this.requireClient().action_stop();
+        return {};
+    }
+
+    // ------------------------------------------------------------ REPL and stdin
+    // Upstream Commands.StartREPL (src/extension/commands.ts) and stdin-helper.ts
+    // (onTerminalUserInput → client.sendTerminalUserInputAsync), minus the VS Code
+    // terminal. Output arrives through the normal stdout notifications.
+
+    private async replOpen() {
+        const client = this.requireClient();
+        if (!supportsRepl(client))
+            throw new RpcError(ErrorCodes.NotSupported, `${client.deviceType} hub does not support the REPL`);
+        if (this.running || this.runBusy || this.replPending)
+            throw new RpcError(ErrorCodes.Busy, `a ${this.running ? this.runMode : 'program'} is already running`);
+        this.replPending = true;
+        try {
+            await client.action_start(StartMode.REPL);
+            const deadline = Date.now() + REPL_START_TIMEOUT_MS;
+            while (!this.running && Date.now() < deadline && client.connected) await sleep(20);
+            if (!this.running) throw new Error('hub did not start the REPL');
+        } catch (e) {
+            this.replPending = false;
+            if (!client.connected) throw new RpcError(ErrorCodes.NotConnected, 'no hub connected');
+            throw new RpcError(ErrorCodes.RunError, errMessage(e));
+        }
+        return {};
+    }
+
+    private async replClose() {
+        const client = this.requireClient();
+        // idempotent: nothing to do unless the REPL is running (never stops a user program)
+        if (this.running && this.runMode === 'repl') await client.action_stop();
+        return {};
+    }
+
+    private async writeInput(p: InputWriteParams | undefined, repl: boolean) {
+        if (typeof p?.text !== 'string') throw new RpcError(ErrorCodes.InvalidParams, 'text must be a string');
+        const client = this.requireClient();
+        if (!supportsStdin(client))
+            throw new RpcError(ErrorCodes.NotSupported, `${client.deviceType} hubs have no stdin`);
+        if (!this.running || (repl && this.runMode !== 'repl'))
+            throw new RpcError(ErrorCodes.NotRunning, repl ? 'the REPL is not running' : 'no program is running');
+        const text = p.text;
+        const write = this.inputQueue.then(() => writeHubInput(client, text));
+        this.inputQueue = write.catch(() => undefined);
+        try {
+            await write;
+        } catch (e) {
+            if (!client.connected) throw new RpcError(ErrorCodes.NotConnected, 'no hub connected');
+            throw new RpcError(ErrorCodes.RunError, errMessage(e));
+        }
         return {};
     }
 

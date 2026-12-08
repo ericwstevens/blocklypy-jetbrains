@@ -26,6 +26,8 @@ data class HubUiState(
     val slots: List<SlotInfo>? = null,
     /** Why the slot list could not be loaded, if it could not. */
     val slotsError: String? = null,
+    /** A REPL session is running on the hub (`programState` with mode "repl"). */
+    val replOpen: Boolean = false,
 ) {
     val isHubOs: Boolean get() = connection == ConnectionPhase.CONNECTED && activeDevice?.os.equals("hubos", ignoreCase = true)
 }

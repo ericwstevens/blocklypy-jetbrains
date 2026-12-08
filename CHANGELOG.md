@@ -6,10 +6,16 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- REPL tab in the LEGO Hub tool window (history, Interrupt, Clear), and typed
+  input in the run console goes to the running program's `input()`.
 - LEGO Hub run configuration and *Run Current File on Hub* (Ctrl+Alt+F5): run
   Python programs on the hub with live output, clickable tracebacks and Stop;
   autostart on explicit save (⌘S / Ctrl+S, not on auto-save) for `# LEGO autostart`
   files; HubOS slot list with move/clear.
+- Bridge: interactive Pybricks REPL (`repl.open`/`repl.write`/`repl.close`) and
+  keyboard input for running programs (`stdin.write`, for `input()`), with line
+  endings converted for the hub; `programState` now says whether a program or
+  the REPL is running.
 - Add Node bridge build (`dist/bridge.js`) with a vscode API shim and a
   hardware selftest CLI (`--selftest scan|run`).
 - Bridge selftest prints a `hub-info` line (hub type, firmware) and no longer

@@ -78,6 +78,25 @@ class MockBridgeIntegrationTest {
         assertTrue(api.slotsList().none { it.used })
     }
 
+    /** REPL round trip and stdin without a program; skipped until the bridge implements them. */
+    @Test
+    fun mockReplAndStdin() = session("1") { api, events ->
+        assumeTrue("bridge has no repl.open yet", "repl.open" in methods)
+        api.replOpen()
+        waitFor(events) { it is BridgeEvent.ProgramState && it.isRepl && it.state == "running" }
+        val before = events.size
+        api.replWrite("1+1\n")
+        while (events.drop(before).none { it is BridgeEvent.Stdout }) delay(50)
+        api.replClose()
+        waitFor(events) { it is BridgeEvent.ProgramState && it.isRepl && it.state in setOf("finished", "error") }
+        if ("stdin.write" in methods) {
+            val notRunning = runCatching { api.stdinWrite("x\n") }.exceptionOrNull() as? RpcException
+            assertEquals(RpcErrorCodes.NOT_RUNNING, notRunning?.code)
+        }
+    }
+
+    private var methods: List<String> = emptyList()
+
     private fun session(mock: String, block: suspend (BridgeApi, List<BridgeEvent>) -> Unit) {
         val script = File(root, "dist/bridge.js")
         val node = BridgeLocator.findNode()
@@ -109,6 +128,7 @@ class MockBridgeIntegrationTest {
                     val init = api.initialize(listOf(root.path), clientName = "test")
                     assertEquals(PROTOCOL_VERSION, init.protocolVersion)
                     assertTrue(init.methods.contains("compileAndRun"))
+                    methods = init.methods
 
                     val scan = api.scan("start", 10_000)
                     val device = scan.devices.firstOrNull()

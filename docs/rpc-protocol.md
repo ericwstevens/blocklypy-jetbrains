@@ -26,7 +26,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"workspaceRoots":["/proj"],"settings":{"blocklypy-vscode.autoconnect-last-device":false},"clientInfo":{"name":"PyCharm","version":"2026.3"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","settings.update"],"layers":["ble","usb"]}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update"],"layers":["ble","usb"]}}}
 ```
 
 ## 3. Error codes
@@ -46,13 +46,14 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | -32010 | HubNotFound | `connect` id not seen within `timeoutMs`. |
 | -32011 | NotConnected | Needs a connected hub. |
 | -32012 | ConnectFailed | Connection attempt failed (`message` = reason). |
-| -32013 | NotSupported | The connected hub cannot do this (`slots.*` on a Pybricks or mock hub). |
+| -32013 | NotSupported | The connected hub cannot do this (`slots.*` on a Pybricks or mock hub; `repl.*`/`stdin.write` on HubOS). |
+| -32014 | NotRunning | `repl.write` while the REPL is not running; `stdin.write` while nothing runs. |
 | -32020 | CompileError | Compilation failed (`data.file`); details also in `stderr` + `diagnostic`. |
 | -32021 | RunError | Upload/start failed (`data.file`), or the hub refused/failed a slot operation. |
 | -32030 | FileNotFound | Program file unreadable and no buffer given. |
 
 ```json
-← {"jsonrpc":"2.0","id":7,"error":{"code":-32001,"message":"repl.open is not implemented yet"}}
+← {"jsonrpc":"2.0","id":7,"error":{"code":-32001,"message":"convert is not implemented yet"}}
 ```
 
 ## 4. IDE → bridge requests
@@ -72,7 +73,10 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | `slots.list` | `{}` | `{slots: [{slot, name: string\|null, size: number\|null, used: boolean}]}` (20 entries, slot 0..19) | ✓ |
 | `slots.move` | `{from, to}` (0..19, different) | `{}` | ✓ |
 | `slots.clear` | `{slot}` **or** `{all: true}` (exactly one) | `{}` | ✓ |
-| `repl.open` / `repl.write` / `repl.close` | — | — | NotImplemented (Phase 4) |
+| `repl.open` | `{}` | `{}` once the hub reports the REPL running (≤ 5 s, else `RunError`) | ✓ |
+| `repl.write` | `{text}` | `{}` once sent to the hub | ✓ |
+| `repl.close` | `{}` | `{}` | ✓ |
+| `stdin.write` | `{text}` | `{}` once sent to the hub | ✓ |
 | `convert`, `analyzeImports`, `autodetect` | — | — | NotImplemented (Phase 5/6) |
 
 `DeviceInfo` = `{deviceId, name, deviceType ("pybricks-ble", "hubos-usb", "mock", …), os ("pybricks"|"hubos"|"mock"), rssi: number|null, layer ("ble"|"usb"|"mock")}`. `deviceId` is stable per hub name and type (e.g. `"pybricks-ble:Ruby-v1"`) and is what the IDE should remember for auto-connect.
@@ -91,6 +95,27 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 ← {"jsonrpc":"2.0","id":10,"error":{"code":-32013,"message":"pybricks-ble hubs have no program slots"}}
 ```
 
+**REPL and stdin (Pybricks hubs, `--mock`).** Upstream *Start REPL* and `stdin-helper.ts` without the VS Code terminal.
+- `repl.open` starts the hub's built-in REPL (Pybricks "start user program" with the REPL program id). Not connected → `NotConnected`; hub without REPL (HubOS, Pybricks hubs without the capability) → `NotSupported`; a program or REPL already running (or a `compileAndRun` in progress) → `Busy`. The bridge does not stop a running program for you.
+- REPL output (banner, echo of typed lines, results, `>>> ` prompts) arrives as ordinary `stdout` notifications, verbatim with the hub's `\r\n`. A partial line (a prompt without newline) is sent ~500 ms after it arrives (upstream line buffering).
+- `programState` carries `mode`: `"repl"` for `running`/`finished` of the REPL, `"program"` for everything else (also `compiling`/`uploading`/`error`). The REPL ends with `finished` (mode `repl`) after `repl.close`, Ctrl-D on an empty line, a hub button press or a disconnect; a traceback typed into the REPL does not end it and never makes it `error`.
+- `repl.write` (REPL running, else `NotRunning`) and `stdin.write` (anything running — a program's `input()`/`sys.stdin` reads, or the REPL — else `NotRunning`): the IDE sends exactly what the user typed plus `"\n"`; Ctrl-C as `"\u0003"`, Ctrl-D as `"\u0004"`. **Line endings:** the bridge turns every `\r\n`, `\n` and lone `\r` into the hub's Enter key, `\r` for Pybricks and the mock (MicroPython readline ends lines on `\r` and ignores `\n`); other characters pass unchanged. It then splits the UTF-8 bytes into writes of at most `maxWriteSize − 1` bytes (Pybricks WriteStdin; never inside a character) and sends them in order; concurrent writes do not interleave. Both: `NotConnected` without a hub, `InvalidParams` if `text` is not a string, `NotSupported` on HubOS, `RunError` if the hub write fails.
+- `repl.close` stops the REPL (Pybricks "stop user program"). Idempotent: answers `{}` and does nothing when the REPL is not running (it never stops a user program). `NotConnected` without a hub.
+
+```json
+→ {"jsonrpc":"2.0","id":11,"method":"repl.open","params":{}}
+← {"jsonrpc":"2.0","method":"programState","params":{"deviceId":"pybricks-ble:Ruby-v1","state":"running","mode":"repl"}}
+← {"jsonrpc":"2.0","id":11,"result":{}}
+← {"jsonrpc":"2.0","method":"stdout","params":{"deviceId":"pybricks-ble:Ruby-v1","text":">>> "}}
+→ {"jsonrpc":"2.0","id":12,"method":"repl.write","params":{"text":"1+1\n"}}
+← {"jsonrpc":"2.0","id":12,"result":{}}
+← {"jsonrpc":"2.0","method":"stdout","params":{"deviceId":"pybricks-ble:Ruby-v1","text":"1+1\r\n"}}
+← {"jsonrpc":"2.0","method":"stdout","params":{"deviceId":"pybricks-ble:Ruby-v1","text":"2\r\n"}}
+→ {"jsonrpc":"2.0","id":13,"method":"repl.close","params":{}}
+← {"jsonrpc":"2.0","id":13,"result":{}}
+← {"jsonrpc":"2.0","method":"programState","params":{"deviceId":"pybricks-ble:Ruby-v1","state":"finished","mode":"repl"}}
+```
+
 **`compileAndRun` and unsaved buffers.** The bridge never writes user files.
 - `documents` present (recommended): the IDE sends every unsaved `.py` buffer of the project (may be `[]`). They shadow disk content for the program and its imports. No `fs.read` is sent.
 - `documents` absent: for the program and every imported `.py` file it reads, the bridge asks `fs.read`; `text: null` means "read disk".
@@ -101,7 +126,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 → {"jsonrpc":"2.0","id":5,"method":"compileAndRun","params":{"file":"/proj/main.py","documents":[{"path":"/proj/main.py","text":"print('hi')\n"}]}}
 ← {"jsonrpc":"2.0","id":"b-3","method":"editor.saveAll","params":{}}
 → {"jsonrpc":"2.0","id":"b-3","result":{}}
-← {"jsonrpc":"2.0","method":"programState","params":{"deviceId":"pybricks-ble:Ruby-v1","state":"compiling"}}
+← {"jsonrpc":"2.0","method":"programState","params":{"deviceId":"pybricks-ble:Ruby-v1","state":"compiling","mode":"program"}}
 ← {"jsonrpc":"2.0","id":5,"result":{"deviceId":"pybricks-ble:Ruby-v1","file":"/proj/main.py","filename":"program.mpy","slot":0,"size":212}}
 ```
 
@@ -123,7 +148,7 @@ Every notification has `deviceId`: the connected (or affected) hub's id, or `nul
 | `connectionState` | `state: "connecting"\|"connected"\|"disconnected", device: DeviceInfo\|null` | Hub connection changes (also unexpected disconnects). |
 | `stdout` | `text` | Program output, one or more lines incl. `\n`. |
 | `stderr` | `text` | Bridge-side errors for the run console (compile/upload failures). Hub tracebacks come on `stdout`. |
-| `programState` | `state: "compiling"\|"uploading"\|"running"\|"finished"\|"error", file?, line?, message?` | Run pipeline. When the program stops (running → not running) exactly one of: `finished` (ended normally or stopped) or `error` with `{file, line, message}` of the traceback (§6.1). `error` also ends a failed compile/upload (`file` = program, `message`). |
+| `programState` | `state: "compiling"\|"uploading"\|"running"\|"finished"\|"error", mode: "program"\|"repl", file?, line?, message?` | Run pipeline; `mode: "repl"` for the REPL (§4). When the program stops (running → not running) exactly one of: `finished` (ended normally or stopped) or `error` with `{file, line, message}` of the traceback (§6.1). `error` also ends a failed compile/upload (`file` = program, `message`). |
 | `plot` | `kind: "start", columns: string[], rows: number[][]` \| `kind: "data", row: number[]` | Upstream plot manager (datalog). |
 | `log` | `message, file?, line?` | Upstream debug channel (the "BlocklyPy" console). `"\u001bc"` = clear. |
 | `diagnostic` | `diagnostic: {file, line, message} \| null` | Python error: hub traceback (§6.1) or import-parse error while compiling. `file` absolute, `line` 1-based. `null` clears all (sent when a compile starts and on disconnect). |
@@ -155,7 +180,7 @@ The bridge parses the same output (upstream `stdout-python-error-helper.ts`): fo
 
 ```json
 ← {"jsonrpc":"2.0","method":"diagnostic","params":{"deviceId":"pybricks-ble:Ruby-v1","diagnostic":{"file":"/proj/fail.py","line":9,"message":"ValueError: test traceback"}}}
-← {"jsonrpc":"2.0","method":"programState","params":{"deviceId":"pybricks-ble:Ruby-v1","state":"error","file":"/proj/fail.py","line":9,"message":"ValueError: test traceback"}}
+← {"jsonrpc":"2.0","method":"programState","params":{"deviceId":"pybricks-ble:Ruby-v1","state":"error","mode":"program","file":"/proj/fail.py","line":9,"message":"ValueError: test traceback"}}
 ```
 
 with the same mapping (modules of the last compile first, then the program folder; hub-side absolute paths fall back to their basename). `programState` is sent up to ~150 ms after the hub reports the program stopped, so the traceback's `diagnostic` always comes first.
@@ -180,5 +205,5 @@ The bridge waits without a timeout for UI requests (the user may take time). If 
 ## 8. Testing
 
 - `npm run test:bridge`: Jest, in-memory streams + mock hub (`bridge/test/rpc-server.test.ts`).
-- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). The mock hub turns `raise X("…")` in a compiled user module into a traceback.
-- Hardware (macOS): `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name>`.
+- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback), and with `--repl` the REPL (`1+1`, battery voltage) and stdin (`tools/hw-tests/echo-input.py`) steps. REPL/stdin Jest tests: `bridge/test/rpc-repl.test.ts` (the mock REPL evaluates arithmetic, `print(…)` and `….battery.voltage()`; a mock program that calls `input("…")` prints the prompt and `[mock hub] input: <line>`). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). The mock hub turns `raise X("…")` in a compiled user module into a traceback.
+- Hardware (macOS): `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name> [--repl]`.

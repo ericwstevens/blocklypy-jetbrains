@@ -195,9 +195,6 @@ describe('BridgeServer with the mock hub', () => {
     });
 
     it.each([
-        Methods.ReplOpen,
-        Methods.ReplWrite,
-        Methods.ReplClose,
         Methods.Convert,
         Methods.AnalyzeImports,
         Methods.Autodetect,

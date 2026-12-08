@@ -18,6 +18,7 @@ import dev.jbport.robothub.bridge.DeviceInfo
 import dev.jbport.robothub.bridge.RpcErrorCodes
 import dev.jbport.robothub.bridge.RpcException
 import dev.jbport.robothub.bridge.SlotInfo
+import dev.jbport.robothub.repl.OutputRouter
 import dev.jbport.robothub.settings.HubSettings
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -50,6 +51,7 @@ class HubSessionService(private val cs: CoroutineScope) {
     private var statusClearJob: Job? = null
     private var slots: List<SlotInfo>? = null
     private var slotsError: String? = null
+    private val router = OutputRouter()
 
     private val _state = MutableStateFlow(HubUiState())
     val state: StateFlow<HubUiState> = _state.asStateFlow()
@@ -228,6 +230,7 @@ class HubSessionService(private val cs: CoroutineScope) {
                 hubInfo = emptyList()
                 slots = null
                 slotsError = null
+                router.route(BridgeEvent.ConnectionState(null, "disconnected", null))
             }
         }
         publish()
@@ -236,6 +239,12 @@ class HubSessionService(private val cs: CoroutineScope) {
     }
 
     private fun onEvent(e: BridgeEvent) {
+        val replChanged = synchronized(lock) {
+            val was = router.replActive
+            router.route(e)
+            was != router.replActive
+        }
+        if (replChanged) publish()
         when (e) {
             is BridgeEvent.DeviceFound -> {
                 synchronized(lock) { model.found(e.device) }
@@ -261,7 +270,7 @@ class HubSessionService(private val cs: CoroutineScope) {
                 if (e.state == "connected" && state.value.isHubOs) refreshSlotsQuietly()
             }
             // An upload changes the slot contents.
-            is BridgeEvent.ProgramState -> if (e.state == "running" && state.value.isHubOs) refreshSlotsQuietly()
+            is BridgeEvent.ProgramState -> if (e.state == "running" && !e.isRepl && state.value.isHubOs) refreshSlotsQuietly()
             is BridgeEvent.Status -> (e.message ?: e.text)?.takeIf { it.isNotBlank() }?.let { showStatusMessage(it) }
             // `scan` without an action returns a snapshot only (does not start scanning).
             is BridgeEvent.Refresh -> if (!e.statusOnly) refreshDevices()
@@ -295,6 +304,7 @@ class HubSessionService(private val cs: CoroutineScope) {
                 statusMessage = statusMessage,
                 slots = slots,
                 slotsError = slotsError,
+                replOpen = router.replActive,
             )
         }
     }

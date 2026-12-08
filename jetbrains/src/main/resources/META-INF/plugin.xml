@@ -65,6 +65,17 @@
             <action id="dev.jbport.robothub.ClearAllSlots" class="dev.jbport.robothub.actions.ClearAllSlotsAction"
                     text="Clear All Slots…" description="Delete the programs in all slots" icon="AllIcons.Actions.ClearCash"/>
         </group>
+        <group id="dev.jbport.robothub.ReplToolbar" text="REPL">
+            <action id="dev.jbport.robothub.OpenRepl" class="dev.jbport.robothub.repl.OpenReplAction"
+                    text="Open REPL" description="Start the interactive Python prompt on the connected hub" icon="AllIcons.Actions.Execute"/>
+            <action id="dev.jbport.robothub.InterruptRepl" class="dev.jbport.robothub.repl.InterruptReplAction"
+                    text="Interrupt (Ctrl+C)" description="Send Ctrl+C (KeyboardInterrupt) to the hub REPL" icon="AllIcons.Actions.Pause"/>
+            <action id="dev.jbport.robothub.CloseRepl" class="dev.jbport.robothub.repl.CloseReplAction"
+                    text="Close REPL" description="End the REPL session on the hub" icon="AllIcons.Actions.Suspend"/>
+            <separator/>
+            <action id="dev.jbport.robothub.ClearRepl" class="dev.jbport.robothub.repl.ClearReplAction"
+                    text="Clear" description="Clear the REPL output" icon="AllIcons.Actions.GC"/>
+        </group>
         <action id="dev.jbport.robothub.RunBleSpike" class="dev.jbport.robothub.spike.RunBleSpikeAction"
                 text="Run BLE Scan Spike" description="Spawn Node and scan for LEGO hubs over Bluetooth (Phase 0 spike)">
             <add-to-group group-id="ToolsMenu" anchor="last"/>

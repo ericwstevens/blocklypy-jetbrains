@@ -6,25 +6,43 @@
 // Pybricks-style traceback instead (hub-side names, as the compiler embeds them).
 // The HubOS variant (BLOCKLYPY_BRIDGE_MOCK=hubos) needs a slot and keeps
 // 20 program slots in memory for move/clear.
+// stdin: a program whose main module calls input("…") prints the prompt, reads
+// one "\r"-terminated line and prints `[mock hub] input: <line>`. REPL
+// (Pybricks mock only): echoes lines and evaluates arithmetic, print(…),
+// `….battery.voltage()`; imports/assignments are accepted silently; Ctrl-C
+// interrupts, Ctrl-D on an empty line leaves the REPL.
 
-import { ClientClassDescriptor, DeviceOSType } from '../src/communication/clients/base-client';
+import { ClientClassDescriptor, DeviceOSType, StartMode } from '../src/communication/clients/base-client';
 import { MockClient } from '../src/communication/clients/mock-client';
 import { BaseLayer, DeviceChangeEvent, LayerDescriptor, LayerKind } from '../src/communication/layers/base-layer';
 import { MockDeviceMetadata, MockLayer } from '../src/communication/layers/mock-layer';
 import { compiledModules, MAIN_MODULE } from '../src/logic/compile';
 import { setState, StateProp } from '../src/logic/state';
+import { BuiltinProgramId } from '../src/pybricks/ble-pybricks-service/protocol';
 import { HUBOS_SPIKE_SLOTS } from '../src/spike';
 
 export const MOCK_HUB_NAME = 'Mock SPIKE Prime';
 export const MOCK_HUBOS_HUB_NAME = 'Mock HubOS SPIKE';
 
-type Upload = { data: Uint8Array; slot: number; filename?: string; traceback?: string };
+type Upload = { data: Uint8Array; slot: number; filename?: string; traceback?: string; inputPrompt?: string };
 
 /** MockClient that "runs" uploads: echoes what it received through the real stdout path. */
 export class SelftestMockClient extends MockClient {
     protected readonly _slots = new Map<number, Upload>();
     private _last: Upload | undefined;
     private _runTimer: NodeJS.Timeout | undefined;
+    private _runId = 0;
+    private _repl = false;
+    private _line = '';
+    private _lineWaiter: ((line: string | undefined) => void) | undefined;
+    /** raw strings passed to sendTerminalUserInputAsync (tests check normalisation/chunking) */
+    public readonly stdinWrites: string[] = [];
+    /** like a Pybricks hub's capabilities characteristic (maxWriteSize incl. the command byte) */
+    public readonly capabilities = { maxWriteSize: 20, flags: 1 };
+
+    public get supportsRepl(): boolean {
+        return true;
+    }
 
     public override async action_upload(
         data: Uint8Array,
@@ -32,16 +50,18 @@ export class SelftestMockClient extends MockClient {
         filename?: string,
         _progressCb?: (incrementPct: number) => void,
     ) {
-        this._last = { data, slot, filename, traceback: mockTraceback() };
+        this._last = { data, slot, filename, traceback: mockTraceback(), inputPrompt: mockInputPrompt() };
         this._slots.set(slot, this._last);
         return Promise.resolve();
     }
 
-    public override async action_start(slot?: number) {
+    public override async action_start(slot?: number | StartMode) {
+        if (slot === StartMode.REPL) return this.startRepl();
         const upload = typeof slot === 'number' && this._slots.has(slot) ? this._slots.get(slot) : this._last;
         if (this.classDescriptor.requiresSlot && (typeof slot !== 'number' || !this._slots.has(slot)))
             return Promise.resolve(); // HubOS: empty slot → heart screen, nothing runs
         setState(StateProp.Running, true);
+        const runId = ++this._runId;
         this._runTimer = setTimeout(() => {
             void (async () => {
                 await this.handleWriteStdout(
@@ -53,6 +73,12 @@ export class SelftestMockClient extends MockClient {
                         `[mock hub]   module ${m.name}: ${m.size} bytes mpy v${m.version}\n`,
                     );
                 }
+                if (upload?.inputPrompt !== undefined) {
+                    await this.handleWriteStdout(upload.inputPrompt);
+                    const line = await new Promise<string | undefined>((r) => (this._lineWaiter = r));
+                    if (line === undefined || runId !== this._runId) return; // stopped / interrupted
+                    await this.handleWriteStdout(`[mock hub] input: ${line}\n`);
+                }
                 if (upload?.traceback) await this.handleWriteStdout(upload.traceback);
                 else await this.handleWriteStdout('[mock hub] program finished\n');
                 setState(StateProp.Running, false);
@@ -63,9 +89,97 @@ export class SelftestMockClient extends MockClient {
 
     public override async action_stop() {
         clearTimeout(this._runTimer);
-        setState(StateProp.Running, false);
+        this.endRun();
         return Promise.resolve();
     }
+
+    private endRun() {
+        this._runId++;
+        this._repl = false;
+        this._line = '';
+        this._slot = undefined;
+        const w = this._lineWaiter;
+        this._lineWaiter = undefined;
+        w?.(undefined);
+        setState(StateProp.Running, false);
+    }
+
+    private async startRepl() {
+        this._runId++;
+        this._repl = true;
+        this._line = '';
+        this._slot = BuiltinProgramId.REPL;
+        setState(StateProp.Running, true);
+        await this.handleWriteStdout('MicroPython (mock hub REPL)\r\nType "help()" for more information.\r\n>>> ');
+    }
+
+    public override async sendTerminalUserInputAsync(text: string) {
+        if (!this.connected) throw new Error('Not connected to a device');
+        this.stdinWrites.push(text);
+        for (const ch of text) {
+            if (ch === '\x03') {
+                // Ctrl-C: KeyboardInterrupt
+                this._line = '';
+                if (this._repl) await this.handleWriteStdout('\r\nKeyboardInterrupt\r\n>>> ');
+                else if (this._lineWaiter) {
+                    await this.handleWriteStdout('\r\nTraceback (most recent call last):\r\nKeyboardInterrupt\r\n');
+                    this.endRun();
+                }
+            } else if (ch === '\x04') {
+                // Ctrl-D on an empty REPL line leaves the REPL
+                if (this._repl && this._line === '') {
+                    await this.handleWriteStdout('\r\n');
+                    this.endRun();
+                }
+            } else if (ch === '\r') {
+                const line = this._line;
+                this._line = '';
+                await this.handleWriteStdout(`${line}\r\n`); // readline echo
+                if (this._repl) await this.handleWriteStdout(`${mockReplEval(line)}>>> `);
+                else {
+                    const w = this._lineWaiter;
+                    this._lineWaiter = undefined;
+                    w?.(line);
+                }
+            } else if (ch !== '\n') {
+                this._line += ch; // "\n" is ignored, like MicroPython's readline
+            }
+        }
+    }
+}
+
+/** `input("prompt")` in the compiled main module → its prompt ("" without one). */
+function mockInputPrompt(): string | undefined {
+    const main = Array.from(compiledModules.values()).find((m) => m.usercode && m.name === MAIN_MODULE);
+    for (const line of main?.content.split(/\r?\n/) ?? []) {
+        if (/^\s*#/.test(line)) continue;
+        const m = /\binput\(\s*(?:(['"])(.*?)\1)?\s*\)/.exec(line);
+        if (m) return m[2] ?? '';
+    }
+    return undefined;
+}
+
+/** Tiny REPL evaluator: one result line per expression statement (incl. "\r\n"). */
+export function mockReplEval(line: string): string {
+    let out = '';
+    for (const stmt of line.split(';').map((x) => x.trim()).filter(Boolean)) {
+        if (/^(from|import)\s/.test(stmt) || /^[\w.]+\s*=(?!=)/.test(stmt)) continue;
+        const expr = /^print\((.*)\)$/.exec(stmt)?.[1] ?? stmt;
+        let value: string | undefined;
+        if (/\.battery\.voltage\(\)$/.test(expr)) value = '8123';
+        else if (/^[\d\s+\-*/%().]+$/.test(expr)) {
+            try {
+                const v: unknown = Function(`"use strict"; return (${expr});`)();
+                if (typeof v === 'number' && Number.isFinite(v)) value = String(v);
+            } catch {
+                // fall through to the error below
+            }
+        }
+        if (value === undefined)
+            return `${out}Traceback (most recent call last):\r\n  File "<stdin>", line 1, in <module>\r\nSyntaxError: mock REPL cannot evaluate this\r\n`;
+        out += `${value}\r\n`;
+    }
+    return out;
 }
 
 /** HubOS flavour: requires a slot, single-file programs, in-memory slot table. */
@@ -78,6 +192,10 @@ export class SelftestHubOSMockClient extends SelftestMockClient {
         supportsModularMpy: false,
         requiresSlot: true,
     };
+
+    public override get supportsRepl(): boolean {
+        return false;
+    }
 
     public override get descriptionKVP(): [string, string][] {
         return [['firmware', 'mock']];

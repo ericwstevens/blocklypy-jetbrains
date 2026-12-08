@@ -32,6 +32,7 @@ import dev.jbport.robothub.hub.DeviceEntry
 import dev.jbport.robothub.hub.HubLabels
 import dev.jbport.robothub.hub.HubSessionService
 import dev.jbport.robothub.hub.HubUiState
+import dev.jbport.robothub.repl.ReplPanel
 import java.awt.BorderLayout
 import java.awt.event.KeyAdapter
 import java.awt.event.KeyEvent
@@ -43,10 +44,16 @@ import javax.swing.ListSelectionModel
 /** The "LEGO Hub" tool window. Creating it (first show) starts the bridge in the background. */
 class HubToolWindowFactory : ToolWindowFactory, DumbAware {
     override fun createToolWindowContent(project: Project, toolWindow: ToolWindow) {
+        val factory = ContentFactory.getInstance()
         val panel = HubPanel()
-        val content = ContentFactory.getInstance().createContent(panel, "", false)
+        val content = factory.createContent(panel, "Hub", false)
         content.setDisposer(panel)
         toolWindow.contentManager.addContent(content)
+        val repl = ReplPanel(project)
+        val replContent = factory.createContent(repl, "REPL", false)
+        replContent.setDisposer(repl)
+        replContent.preferredFocusableComponent = repl.preferredFocus
+        toolWindow.contentManager.addContent(replContent)
         HubSessionService.getInstance().ensureStarted()
     }
 

@@ -26,6 +26,9 @@ import dev.jbport.robothub.bridge.RpcException
 import dev.jbport.robothub.hub.HubLabels
 import dev.jbport.robothub.hub.HubSessionService
 import dev.jbport.robothub.hub.NoHubException
+import dev.jbport.robothub.repl.EchoFilter
+import dev.jbport.robothub.repl.LineBufferingOutputStream
+import dev.jbport.robothub.repl.OutputRouter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineStart
@@ -33,6 +36,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
 import java.io.OutputStream
 import java.nio.file.Files
@@ -76,6 +80,12 @@ class HubProgramProcessHandler(
         private set
     /** `finished` counts only once this run's program started (an older program may finish first). */
     @Volatile private var started = false
+    /** Output of a REPL session (another tab) is not this run's. Only touched by the event collector. */
+    private val router = OutputRouter(HubSessionService.getInstance().state.value.replOpen)
+    private val echo = EchoFilter()
+    /** Console input lines, sent in order by [run] once the program has started. */
+    private val inputs = Channel<String>(Channel.UNLIMITED)
+    private val processInput = LineBufferingOutputStream { inputs.trySend(it) }
 
     init {
         addProcessListener(object : ProcessListener {
@@ -108,7 +118,12 @@ class HubProgramProcessHandler(
                     phase = Phase.RUNNING
                     if (device.os.equals("hubos", ignoreCase = true)) r.slot?.let { system("Started in slot $it.\n") }
                     if (stopRequested.get()) service.cs.launch(Dispatchers.IO) { stopAndWait() }
-                    exit.await()
+                    val writer = launch { for (text in inputs) sendInput(text) }
+                    try {
+                        exit.await()
+                    } finally {
+                        writer.cancel()
+                    }
                 } finally {
                     events.cancel()
                 }
@@ -130,7 +145,7 @@ class HubProgramProcessHandler(
     }
 
     private fun describe(e: RpcException): String = when (e.code) {
-        RpcErrorCodes.BUSY -> "The hub is busy: another program is being compiled or uploaded. Wait for it or stop it first."
+        RpcErrorCodes.BUSY -> "The hub is busy: another program or the REPL is running, or an upload is in progress. Stop or close it first."
         RpcErrorCodes.NOT_CONNECTED -> "No hub connected. Open the LEGO Hub tool window to connect."
         RpcErrorCodes.COMPILE_ERROR -> "Compile error: ${e.message}"
         RpcErrorCodes.RUN_ERROR -> "Could not start the program: ${e.message}"
@@ -139,11 +154,32 @@ class HubProgramProcessHandler(
         else -> e.message ?: e.toString()
     }
 
+    /** Program `stdin`: the hub echoes what `input()` reads, and the console already shows it. */
+    private suspend fun sendInput(text: String) {
+        if (text.endsWith("\n")) echo.expect(text.removeSuffix("\n").removeSuffix("\r"))
+        try {
+            BridgeService.getInstance().api().stdinWrite(text)
+        } catch (e: RpcException) {
+            echo.reset()
+            error(
+                when (e.code) {
+                    RpcErrorCodes.NOT_RUNNING -> "Input not sent: the program is not running.\n"
+                    RpcErrorCodes.NOT_SUPPORTED -> "Input not sent: this hub does not accept program input.\n"
+                    else -> "Input not sent: ${e.message}\n"
+                },
+            )
+        }
+    }
+
     private fun onEvent(e: BridgeEvent) {
+        val target = router.route(e)
         when (e) {
-            is BridgeEvent.Stdout -> notifyTextAvailable(e.text, ProcessOutputTypes.STDOUT)
-            is BridgeEvent.Stderr -> notifyTextAvailable(e.text, ProcessOutputTypes.STDERR)
-            is BridgeEvent.ProgramState -> when (e.state) {
+            is BridgeEvent.Stdout -> if (target == OutputRouter.Target.PROGRAM) {
+                echo.filter(e.text).takeIf { it.isNotEmpty() }?.let { notifyTextAvailable(it, ProcessOutputTypes.STDOUT) }
+            }
+            is BridgeEvent.Stderr -> if (target == OutputRouter.Target.PROGRAM) notifyTextAvailable(e.text, ProcessOutputTypes.STDERR)
+            // A REPL session never ends (or starts) a run.
+            is BridgeEvent.ProgramState -> if (!e.isRepl) when (e.state) {
                 "compiling" -> system("Compiling…\n")
                 "uploading" -> system("Uploading…\n")
                 "running" -> {
@@ -221,6 +257,8 @@ class HubProgramProcessHandler(
 
     override fun detachProcessImpl() {
         job?.cancel()
+        inputs.close()
+        processInput.close()
         if (terminated.compareAndSet(false, true)) {
             phase = Phase.DONE
             notifyProcessDetached()
@@ -228,6 +266,8 @@ class HubProgramProcessHandler(
     }
 
     private fun terminate(code: Int) {
+        inputs.close()
+        processInput.close()
         if (terminated.compareAndSet(false, true)) {
             phase = Phase.DONE
             service.runEnded(this)
@@ -239,7 +279,8 @@ class HubProgramProcessHandler(
     private fun error(text: String) = notifyTextAvailable(text, ProcessOutputTypes.STDERR)
 
     override fun detachIsDefault(): Boolean = false
-    override fun getProcessInput(): OutputStream? = null
+    /** Typed console input; each line goes to the program via `stdin.write`. */
+    override fun getProcessInput(): OutputStream = processInput
 
     companion object {
         private const val STOP_TIMEOUT_MS = 5_000L
