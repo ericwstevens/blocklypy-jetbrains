@@ -21,6 +21,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 2. After the `initialize` response, the bridge starts its connection layers and begins scanning (upstream behaviour).
 3. To stop: IDE sends `shutdown` (bridge stops scanning, disconnects the hub, releases BLE/USB), then **closes stdin**.
 4. The bridge exits with code 0 when stdin closes, **with or without** `shutdown` (it disconnects hubs first, at most ~5 s). If stdin stays open, it exits 3 s after `shutdown`.
+   It also runs the same bounded shutdown (hard exit after 5 s) on SIGTERM/SIGINT/SIGHUP and when its parent process dies (checked every 2 s; disable with `BLOCKLYPY_BRIDGE_NO_WATCHDOG=1`). Once stderr is broken it stops logging instead of failing.
 5. Any other exit is a crash: the IDE logs the stderr tail and restarts the bridge (Phase 2), then re-sends `initialize`. Hub connections do not survive a restart.
 
 ```json

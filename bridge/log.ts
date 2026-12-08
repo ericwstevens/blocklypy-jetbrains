@@ -9,9 +9,23 @@ import { format } from 'util';
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 
 const verbose = !!process.env.BLOCKLYPY_BRIDGE_DEBUG;
+let stderrBroken = false;
+
+/**
+ * Stop logging once stderr's reader is gone (EPIPE after the IDE died). Without
+ * this, the unhandled stderr 'error' reached the process guard, which logged it
+ * to stderr again: a busy error loop that starved the event loop, so stdin EOF
+ * was never processed and the bridge never exited.
+ */
+export function guardStderr() {
+    process.stderr.on('error', () => {
+        stderrBroken = true;
+    });
+}
 
 export function log(level: LogLevel, ...args: unknown[]) {
     if (level === 'debug' && !verbose) return;
+    if (stderrBroken || process.stderr.destroyed) return;
     process.stderr.write(`[bridge:${level}] ${format(...args)}\n`);
 }
 

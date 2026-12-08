@@ -421,6 +421,13 @@ export class BridgeServer {
         return this.cleanupPromise;
     }
 
+    /** Stop without a `shutdown` request (signal, parent gone): clean up, then onExit(0). Idempotent. */
+    terminate(reason: string) {
+        this.shuttingDown = true;
+        log('info', `terminate: ${reason}`);
+        void this.cleanup().finally(() => this.exit(0));
+    }
+
     private exit(code: number) {
         if (this.exited) return;
         this.exited = true;

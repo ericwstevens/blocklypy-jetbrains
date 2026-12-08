@@ -3,8 +3,9 @@
 //   node dist/bridge.js --selftest scan [--timeout 15] [--mock] [--no-usb] [--no-ble]
 //   node dist/bridge.js --selftest run <file.py> [--name <hub>] [--timeout 60] [--mock]
 //   node dist/bridge.js [--mock | --mock=hubos] [--no-usb] [--no-ble]
-//       JSON-RPC server on stdin/stdout (docs/rpc-protocol.md); exits when stdin
-//       closes. BLOCKLYPY_BRIDGE_MOCK=1 is the same as --mock,
+//       JSON-RPC server on stdin/stdout (docs/rpc-protocol.md); exits within 5 s
+//       when stdin closes, on SIGTERM/SIGINT/SIGHUP or when the parent process
+//       dies (ppid watchdog; BLOCKLYPY_BRIDGE_NO_WATCHDOG=1 disables it). BLOCKLYPY_BRIDGE_MOCK=1 is the same as --mock,
 //       BLOCKLYPY_BRIDGE_MOCK=hubos as --mock=hubos (mock HubOS hub with slots).
 import './stdio-guard';
 
@@ -39,13 +40,17 @@ function runRpcServer(argv: string[]): Promise<number> {
             : argv.includes('--mock') || /^(1|true|yes)$/i.test(env);
     const layerOpts = { mock, ble: !argv.includes('--no-ble'), usb: !argv.includes('--no-usb') };
     log('info', `rpc server ${__BRIDGE_VERSION__} on stdio (pid ${process.pid}${mock ? `, mock hub${mock === 'hubos' ? ' (hubos)' : ''}` : ''})`);
+    const { installShutdownGuard } = require('./lifecycle') as typeof import('./lifecycle');
     return new Promise<number>((resolve) => {
-        startBridgeServer(process.stdin, process.stdout, {
+        const server = startBridgeServer(process.stdin, process.stdout, {
             version: __BRIDGE_VERSION__,
             layers: () => loadBridgeLayers(layerOpts),
             // let queued protocol lines reach the IDE before exiting
             onExit: (code) => process.stdout.write('', () => resolve(code)),
         });
+        // stdin EOF/error, SIGTERM/SIGINT/SIGHUP or parent death: exit within 5 s
+        const guard = installShutdownGuard({ shutdown: (reason) => server.terminate(reason) });
+        server.conn.onClose((reason) => guard.trigger(reason));
     });
 }
 

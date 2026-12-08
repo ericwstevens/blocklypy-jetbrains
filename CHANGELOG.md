@@ -46,6 +46,9 @@ All significant updates to the "blocklypy" extension are tracked in this file.
   exception reports `programState: "error"`.
 - Add multi-file hardware fixtures (`tools/hw-tests/multi/`) and an opt-in,
   person-supervised motor stop test (`tools/hw-tests/motor-stop.py`).
+- Fixed: the bridge exits reliably when the IDE closes or dies (stdin closed,
+  parent process gone, or SIGTERM/SIGINT/SIGHUP), instead of lingering and
+  holding the hub connection.
 
 ### Changed
 
