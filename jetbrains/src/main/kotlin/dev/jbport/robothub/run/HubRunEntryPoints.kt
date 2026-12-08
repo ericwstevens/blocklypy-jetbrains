@@ -21,6 +21,9 @@ import com.intellij.psi.PsiElement
 import dev.jbport.robothub.hub.ConnectionPhase
 import dev.jbport.robothub.hub.HubSessionService
 import dev.jbport.robothub.settings.HubSettings
+import com.intellij.openapi.actionSystem.ex.AnActionListener
+import com.intellij.openapi.actionSystem.AnActionResult
+import com.intellij.openapi.actionSystem.ActionManager
 
 private fun VirtualFile.isPython() = !isDirectory && isInLocalFileSystem && name.endsWith(".py", ignoreCase = true)
 
@@ -83,9 +86,34 @@ class RunCurrentFileOnHubAction : AnAction(), DumbAware {
  * Autostart on save: a `.py` file in the active editor whose header has `# LEGO … autostart` runs
  * on the connected hub when saved (upstream `onActiveEditorSaveCallback`).
  */
+/**
+ * Tracks whether a save is happening because the user explicitly asked for it (⌘S / Ctrl+S,
+ * File ▸ Save All). IntelliJ also auto-saves on frame deactivation and other triggers; those
+ * must not start a `# LEGO autostart` program on the hub.
+ */
+class ExplicitSaveTracker : AnActionListener {
+    override fun beforeActionPerformed(action: AnAction, event: AnActionEvent) {
+        if (ActionManager.getInstance().getId(action) in EXPLICIT_SAVE_ACTION_IDS) inExplicitSave = true
+    }
+
+    override fun afterActionPerformed(action: AnAction, event: AnActionEvent, result: AnActionResult) {
+        if (ActionManager.getInstance().getId(action) in EXPLICIT_SAVE_ACTION_IDS) inExplicitSave = false
+    }
+
+    companion object {
+        val EXPLICIT_SAVE_ACTION_IDS = setOf("SaveAll", "SaveDocument")
+
+        /** True only while an explicit save action runs (saves happen synchronously inside it, on the EDT). */
+        @Volatile
+        var inExplicitSave: Boolean = false
+            private set
+    }
+}
+
 class HubAutostartListener : FileDocumentManagerListener {
     override fun beforeDocumentSaving(document: Document) {
         if (!HubSettings.getInstance().snapshot().autostartOnSave) return
+        if (!ExplicitSaveTracker.inExplicitSave) return
         if (HubSessionService.getInstance().state.value.connection != ConnectionPhase.CONNECTED) return
         val file = FileDocumentManager.getInstance().getFile(document)?.takeIf { it.isPython() } ?: return
         if (MagicHeader.find(document.charsSequence)?.autostart != true) return

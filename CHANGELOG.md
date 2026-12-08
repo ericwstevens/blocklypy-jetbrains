@@ -8,7 +8,8 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 - LEGO Hub run configuration and *Run Current File on Hub* (Ctrl+Alt+F5): run
   Python programs on the hub with live output, clickable tracebacks and Stop;
-  autostart on save (`# LEGO autostart`); HubOS slot list with move/clear.
+  autostart on explicit save (⌘S / Ctrl+S, not on auto-save) for `# LEGO autostart`
+  files; HubOS slot list with move/clear.
 - Add Node bridge build (`dist/bridge.js`) with a vscode API shim and a
   hardware selftest CLI (`--selftest scan|run`).
 - Bridge selftest prints a `hub-info` line (hub type, firmware) and no longer

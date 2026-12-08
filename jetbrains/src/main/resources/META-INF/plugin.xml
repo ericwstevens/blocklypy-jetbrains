@@ -30,6 +30,8 @@
                   topic="com.intellij.ide.AppLifecycleListener"/>
         <listener class="dev.jbport.robothub.run.HubAutostartListener"
                   topic="com.intellij.openapi.fileEditor.FileDocumentManagerListener"/>
+        <listener class="dev.jbport.robothub.run.ExplicitSaveTracker"
+                  topic="com.intellij.openapi.actionSystem.ex.AnActionListener"/>
     </applicationListeners>
 
     <actions>

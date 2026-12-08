@@ -150,7 +150,7 @@ Prove the riskiest assumptions before building anything on top of them.
 
 **Phase 3 result (2026-12-08):** done except the motor half of the Stop check. On Ruby-v1: the multi-file project (`tools/hw-tests/multi/`) runs, a traceback spanning two files maps to the right absolute file and 1-based line, and the visual check in a sandbox PyCharm passed (Run button, producer only for hub programs, traceback links, Run Current File, autostart on ⌘S, Stop on a non-motor loop, and no bridge left running after quitting the IDE). Open items:
 - **Motor Stop test** (`tools/hw-tests/motor-stop.py`): waiting for the person's OK.
-- **Autostart trigger:** IntelliJ also saves on focus loss, which would start an autostart file. Decide whether to fire only on explicit saves.
+- **Autostart trigger (decided):** fires only on an explicit save (⌘S / Ctrl+S, File ▸ Save All), never on IntelliJ's auto-save. Not yet re-checked in the IDE.
 - **Slots:** tested on the HubOS mock only, because Ruby-v1 runs Pybricks. Upstream bug: on HubOS, imported sibling modules aren't uploaded.
 - **Fixed during Phase 3:** an orphaned bridge (stderr EPIPE loop) kept the hub connected after its IDE quit.
 **Sub-agents:** `intellij-plugin-dev`, `bridge-dev` (any compile-path shim gaps), `hub-tester`.
