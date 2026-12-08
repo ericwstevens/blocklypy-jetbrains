@@ -23,6 +23,8 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 - Add Jest tests for the bridge shim and RPC server (`npm run test:bridge`) and
   a scripted RPC session test (`npm run e2e:bridge`, or on a hub through
   `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name>`).
+- The plugin now starts the Node bridge in the background, talks to it over
+  JSON-RPC and restarts it if it crashes (no UI for it yet).
 
 ### Changed
 

@@ -40,3 +40,16 @@ intellijPlatform {
         }
     }
 }
+
+// Phase 2: until the bridge is packaged (Phase 7), runIde and tests use the repo's dist/bridge.js
+// (`npm run build:bridge` in the repo root).
+val repoRoot: String = layout.projectDirectory.asFile.parentFile.absolutePath
+
+tasks {
+    runIde {
+        systemProperty("jbport.bridge.js", "$repoRoot/dist/bridge.js")
+    }
+    test {
+        systemProperty("jbport.repo.root", repoRoot)
+    }
+}

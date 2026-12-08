@@ -49,7 +49,7 @@ object BleSpike {
 }
 
 class BleSpikeStartupListener : AppLifecycleListener {
-    override fun appStarted() {
+    override fun appFrameCreated(commandLineArgs: MutableList<String>) {
         if (System.getenv("JBPORT_SPIKE_OUT") != null) BleSpike.runAndReport(null)
     }
 }

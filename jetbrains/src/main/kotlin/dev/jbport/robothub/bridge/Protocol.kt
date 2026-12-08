@@ -1,0 +1,225 @@
+package dev.jbport.robothub.bridge
+
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.put
+
+/** Typed view of docs/rpc-protocol.md (v1). Parsing is lenient: unknown fields are ignored. */
+const val PROTOCOL_VERSION = 1
+
+data class DeviceInfo(
+    val deviceId: String,
+    val name: String,
+    val deviceType: String,
+    val os: String,
+    val rssi: Int?,
+    val layer: String,
+) {
+    companion object {
+        fun parse(e: JsonElement?): DeviceInfo? {
+            val o = e as? JsonObject ?: return null
+            return DeviceInfo(
+                deviceId = o.str("deviceId") ?: return null,
+                name = o.str("name") ?: "",
+                deviceType = o.str("deviceType") ?: "",
+                os = o.str("os") ?: "",
+                rssi = o.int("rssi"),
+                layer = o.str("layer") ?: "",
+            )
+        }
+    }
+}
+
+data class InitializeResult(val protocolVersion: Int, val bridgeVersion: String, val methods: List<String>, val layers: List<String>)
+data class PingResult(val pong: Boolean, val time: Long?)
+data class ScanResult(val scanning: Boolean, val devices: List<DeviceInfo>)
+data class ConnectResult(val device: DeviceInfo?, val info: List<Pair<String, String>>)
+data class RunResult(val deviceId: String?, val file: String?, val filename: String?, val slot: Int?, val size: Int?)
+data class DocumentText(val path: String, val text: String)
+data class DiagnosticInfo(val file: String, val line: Int?, val message: String)
+
+/** Bridge → IDE notifications (§6). `deviceId` is null when not device-specific. */
+sealed class BridgeEvent {
+    abstract val deviceId: String?
+
+    data class DeviceFound(override val deviceId: String?, val device: DeviceInfo) : BridgeEvent()
+    data class DeviceLost(override val deviceId: String?) : BridgeEvent()
+    data class ScanState(override val deviceId: String?, val scanning: Boolean) : BridgeEvent()
+    data class ConnectionState(override val deviceId: String?, val state: String, val device: DeviceInfo?) : BridgeEvent()
+    data class Stdout(override val deviceId: String?, val text: String) : BridgeEvent()
+    data class Stderr(override val deviceId: String?, val text: String) : BridgeEvent()
+    data class ProgramState(override val deviceId: String?, val state: String, val file: String?, val message: String?) : BridgeEvent()
+    data class Plot(
+        override val deviceId: String?,
+        val kind: String,
+        val columns: List<String>?,
+        val rows: List<List<Double?>>?,
+        val row: List<Double?>?,
+    ) : BridgeEvent()
+    data class Log(override val deviceId: String?, val message: String, val file: String?, val line: Int?) : BridgeEvent() {
+        val isClear get() = message == "\u001bc"
+    }
+    data class Diagnostic(override val deviceId: String?, val diagnostic: DiagnosticInfo?) : BridgeEvent()
+    data class Status(override val deviceId: String?, val show: Boolean?, val text: String?, val tooltip: String?, val message: String?) : BridgeEvent()
+    data class Refresh(override val deviceId: String?, val staleCheck: Boolean, val statusOnly: Boolean) : BridgeEvent()
+    data class Progress(
+        override val deviceId: String?,
+        /** Opaque; pass back unchanged to [BridgeApi.cancelProgress]. */
+        val progressId: JsonElement,
+        val kind: String,
+        val title: String?,
+        val cancellable: Boolean,
+        val message: String?,
+        val increment: Double?,
+    ) : BridgeEvent()
+    data class Unknown(override val deviceId: String?, val method: String, val params: JsonElement?) : BridgeEvent()
+
+    companion object {
+        fun parse(method: String, params: JsonElement?): BridgeEvent {
+            val p = params.asObject()
+            val dev = p.str("deviceId")
+            return when (method) {
+                "deviceFound" -> DeviceInfo.parse(p["device"])?.let { DeviceFound(dev, it) } ?: Unknown(dev, method, params)
+                "deviceLost" -> DeviceLost(dev)
+                "scanState" -> ScanState(dev, p.bool("scanning") ?: false)
+                "connectionState" -> ConnectionState(dev, p.str("state") ?: "", DeviceInfo.parse(p["device"]))
+                "stdout" -> Stdout(dev, p.str("text") ?: "")
+                "stderr" -> Stderr(dev, p.str("text") ?: "")
+                "programState" -> ProgramState(dev, p.str("state") ?: "", p.str("file"), p.str("message"))
+                "plot" -> Plot(
+                    dev, p.str("kind") ?: "",
+                    (p["columns"] as? JsonArray)?.map { (it as? JsonPrimitive)?.contentOrNull ?: "" },
+                    (p["rows"] as? JsonArray)?.map { numbers(it) },
+                    (p["row"] as? JsonArray)?.let { numbers(it) },
+                )
+                "log" -> Log(dev, p.str("message") ?: "", p.str("file"), p.int("line"))
+                "diagnostic" -> Diagnostic(
+                    dev,
+                    (p["diagnostic"] as? JsonObject)?.let { DiagnosticInfo(it.str("file") ?: "", it.int("line"), it.str("message") ?: "") },
+                )
+                "status" -> Status(dev, p.bool("show"), p.str("text"), p.str("tooltip"), p.str("message"))
+                "refresh" -> Refresh(dev, p.bool("staleCheck") ?: false, p.bool("statusOnly") ?: false)
+                "ui.progress" -> Progress(
+                    dev, p["progressId"] ?: JsonNull, p.str("kind") ?: "", p.str("title"),
+                    p.bool("cancellable") ?: false, p.str("message"), (p["increment"] as? JsonPrimitive)?.doubleOrNull,
+                )
+                else -> Unknown(dev, method, params)
+            }
+        }
+
+        private fun numbers(e: JsonElement): List<Double?> =
+            (e as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull } ?: emptyList()
+    }
+}
+
+/** Typed IDE → bridge calls (§4, §5). */
+class BridgeApi(val connection: RpcConnection) {
+    suspend fun initialize(
+        workspaceRoots: List<String> = emptyList(),
+        settings: Map<String, JsonElement> = emptyMap(),
+        clientName: String = "IntelliJ",
+        clientVersion: String? = null,
+    ): InitializeResult {
+        val r = connection.request("initialize", buildJsonObject {
+            put("protocolVersion", PROTOCOL_VERSION)
+            put("workspaceRoots", buildJsonArray { workspaceRoots.forEach { add(JsonPrimitive(it)) } })
+            put("settings", JsonObject(settings))
+            put("clientInfo", buildJsonObject {
+                put("name", clientName)
+                clientVersion?.let { put("version", it) }
+            })
+        }).asObject()
+        val caps = r["capabilities"].asObject()
+        return InitializeResult(
+            protocolVersion = r.int("protocolVersion") ?: 0,
+            bridgeVersion = r.str("bridgeVersion") ?: "",
+            methods = caps.strings("methods"),
+            layers = caps.strings("layers"),
+        )
+    }
+
+    suspend fun shutdown(timeoutMs: Long = 10_000) {
+        connection.request("shutdown", JsonObject(emptyMap()), timeoutMs)
+    }
+
+    suspend fun ping(): PingResult {
+        val r = connection.request("ping").asObject()
+        return PingResult(r.bool("pong") ?: false, (r["time"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()?.toLong())
+    }
+
+    /** [action] "start" | "stop" | null (snapshot only). */
+    suspend fun scan(action: String? = "start", timeoutMs: Long? = null): ScanResult {
+        val r = connection.request("scan", buildJsonObject {
+            action?.let { put("action", it) }
+            timeoutMs?.let { put("timeoutMs", it) }
+        }).asObject()
+        return ScanResult(r.bool("scanning") ?: false, (r["devices"] as? JsonArray)?.mapNotNull { DeviceInfo.parse(it) } ?: emptyList())
+    }
+
+    suspend fun connect(deviceId: String, timeoutMs: Long = 10_000): ConnectResult {
+        val r = connection.request("connect", buildJsonObject {
+            put("deviceId", deviceId)
+            put("timeoutMs", timeoutMs)
+        }, timeoutMs + 50_000).asObject()
+        val info = (r["info"] as? JsonArray)?.mapNotNull { pair ->
+            val a = pair as? JsonArray ?: return@mapNotNull null
+            if (a.size < 2) null else a[0].text() to a[1].text()
+        } ?: emptyList()
+        return ConnectResult(DeviceInfo.parse(r["device"]), info)
+    }
+
+    suspend fun disconnect() {
+        connection.request("disconnect", JsonObject(emptyMap()), 20_000)
+    }
+
+    /**
+     * Resolves once the program has started. Generous timeout: the bridge may ask the user
+     * (`ui.quickPick` for a slot) before it answers.
+     */
+    suspend fun compileAndRun(file: String, slot: Int? = null, documents: List<DocumentText>? = null, timeoutMs: Long = 10 * 60_000): RunResult {
+        val r = connection.request("compileAndRun", buildJsonObject {
+            put("file", file)
+            slot?.let { put("slot", it) }
+            documents?.let { docs ->
+                put("documents", buildJsonArray {
+                    docs.forEach { d -> add(buildJsonObject { put("path", d.path); put("text", d.text) }) }
+                })
+            }
+        }, timeoutMs).asObject()
+        return RunResult(r.str("deviceId"), r.str("file"), r.str("filename"), r.int("slot"), r.int("size"))
+    }
+
+    suspend fun start(slot: Int? = null) {
+        connection.request("start", buildJsonObject { slot?.let { put("slot", it) } })
+    }
+
+    suspend fun stop() {
+        connection.request("stop")
+    }
+
+    /** Full setting keys; [JsonNull] resets to default. */
+    suspend fun updateSettings(settings: Map<String, JsonElement>) {
+        connection.request("settings.update", buildJsonObject { put("settings", JsonObject(settings)) })
+    }
+
+    /** Blocking write; call off the EDT. */
+    fun cancelProgress(progressId: JsonElement) {
+        connection.notify("ui.cancelProgress", buildJsonObject { put("progressId", progressId) })
+    }
+}
+
+internal fun JsonObject.str(key: String): String? = (this[key] as? JsonPrimitive)?.takeIf { it !is JsonNull }?.contentOrNull
+internal fun JsonObject.int(key: String): Int? = (this[key] as? JsonPrimitive)?.let { it.intOrNull ?: it.doubleOrNull?.toInt() }
+internal fun JsonObject.bool(key: String): Boolean? = (this[key] as? JsonPrimitive)?.booleanOrNull
+internal fun JsonObject.strings(key: String): List<String> =
+    (this[key] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull } ?: emptyList()
+private fun JsonElement.text(): String = (this as? JsonPrimitive)?.contentOrNull ?: toString()
