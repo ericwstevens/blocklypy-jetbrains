@@ -15,6 +15,10 @@
         <toolWindow id="LEGO Hub" anchor="right" icon="/icons/hub.svg"
                     factoryClass="dev.jbport.robothub.toolwindow.HubToolWindowFactory"/>
         <notificationGroup id="Robot Hub" displayType="BALLOON"/>
+        <applicationConfigurable parentId="tools" id="dev.jbport.robothub.settings" displayName="LEGO Hub"
+                                 instance="dev.jbport.robothub.settings.HubSettingsConfigurable"/>
+        <statusBarWidgetFactory id="dev.jbport.robothub.HubStatus"
+                                implementation="dev.jbport.robothub.statusbar.HubStatusBarWidgetFactory"/>
     </extensions>
 
     <applicationListeners>
@@ -23,6 +27,20 @@
     </applicationListeners>
 
     <actions>
+        <group id="dev.jbport.robothub.HubToolbar" text="LEGO Hub">
+            <action id="dev.jbport.robothub.Scan" class="dev.jbport.robothub.actions.ScanToggleAction"
+                    text="Scan for Hubs" description="Start or stop scanning for LEGO hubs" icon="AllIcons.Actions.Search"/>
+            <action id="dev.jbport.robothub.Connect" class="dev.jbport.robothub.actions.ConnectAction"
+                    text="Connect" description="Connect to the selected hub" icon="AllIcons.Debugger.AttachToProcess"/>
+            <action id="dev.jbport.robothub.Disconnect" class="dev.jbport.robothub.actions.DisconnectAction"
+                    text="Disconnect" description="Disconnect from the hub" icon="AllIcons.Actions.Cancel"/>
+            <separator/>
+            <action id="dev.jbport.robothub.StopProgram" class="dev.jbport.robothub.actions.StopProgramAction"
+                    text="Stop Program" description="Stop the program running on the hub" icon="AllIcons.Actions.Suspend"/>
+            <separator/>
+            <action id="dev.jbport.robothub.RestartBridge" class="dev.jbport.robothub.actions.RestartBridgeAction"
+                    text="Restart Bridge" description="Restart the Node.js bridge process" icon="AllIcons.Actions.Restart"/>
+        </group>
         <action id="dev.jbport.robothub.RunBleSpike" class="dev.jbport.robothub.spike.RunBleSpikeAction"
                 text="Run BLE Scan Spike" description="Spawn Node and scan for LEGO hubs over Bluetooth (Phase 0 spike)">
             <add-to-group group-id="ToolsMenu" anchor="last"/>

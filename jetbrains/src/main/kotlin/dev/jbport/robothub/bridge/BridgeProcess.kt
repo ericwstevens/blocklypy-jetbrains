@@ -39,10 +39,18 @@ object BridgeLocator {
         name.removePrefix("v").split('.').take(3).map { it.toLongOrNull() ?: 0 }
             .fold(0L) { acc, n -> acc * 100_000 + n }
 
-    /** System property `jbport.bridge.js` (set by `runIde`), else `$JBPORT_BRIDGE_JS`. */
-    fun findBridgeScript(): File? =
-        listOfNotNull(System.getProperty(BRIDGE_PROPERTY), System.getenv(BRIDGE_ENV))
+    /** [override] (settings) if not blank, else system property `jbport.bridge.js` (set by `runIde`), else `$JBPORT_BRIDGE_JS`. */
+    fun findBridgeScript(override: String? = null): File? {
+        if (!override.isNullOrBlank()) return File(override.trim()).takeIf { it.isFile }
+        return listOfNotNull(System.getProperty(BRIDGE_PROPERTY), System.getenv(BRIDGE_ENV))
             .filter { it.isNotBlank() }.map(::File).firstOrNull { it.isFile }
+    }
+
+    /** [override] (settings) if not blank, else [findNode]. */
+    fun findNode(override: String?, path: String?): File? {
+        if (!override.isNullOrBlank()) return File(override.trim()).takeIf { it.isFile && it.canExecute() }
+        return findNode(path)
+    }
 }
 
 /**

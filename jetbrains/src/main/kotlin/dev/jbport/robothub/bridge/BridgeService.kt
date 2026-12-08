@@ -12,10 +12,16 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.util.EnvironmentUtil
+import dev.jbport.robothub.settings.HubSettings
+import dev.jbport.robothub.settings.HubSettingsState
+import dev.jbport.robothub.settings.WireSettings
+import dev.jbport.robothub.ui.BridgeDialogs
+import dev.jbport.robothub.ui.QuickPickItem
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,8 +33,11 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -60,7 +69,10 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
 
     @Volatile private var current: BridgeProcess? = null
     @Volatile private var disposed = false
+    /** Set while [restart] shuts the current process down on purpose (no crash handling). */
+    @Volatile private var stopping = false
     private var supervisor: Job? = null
+    private val restartMutex = Mutex()
 
     private val refreshLock = Any()
     private var pendingRefresh: BridgeEvent.Refresh? = null
@@ -83,6 +95,53 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
         }
     }
 
+    /**
+     * Shuts the bridge down cleanly (hub disconnects) and starts a new one; also recovers from [BridgeState.Failed].
+     * Non-blocking.
+     */
+    fun restart() {
+        cs.launch(Dispatchers.IO) {
+            restartMutex.withLock {
+                val job: Job?
+                synchronized(this@BridgeService) {
+                    if (disposed) return@withLock
+                    stopping = true
+                    job = supervisor
+                }
+                try {
+                    current?.let { proc -> runCatching { withTimeout(12_000) { proc.shutdown() } } }
+                    job?.cancelAndJoin()
+                    current = null
+                } finally {
+                    synchronized(this@BridgeService) {
+                        stopping = false
+                        supervisor = null
+                    }
+                }
+                _state.value = BridgeState.Stopped
+                start()
+            }
+        }
+    }
+
+    /** Settings page applied: restart for path changes, else push the changed wire keys if running. */
+    fun onSettingsChanged(old: HubSettingsState, new: HubSettingsState) {
+        if (WireSettings.needsRestart(old, new)) {
+            if (state.value !is BridgeState.Stopped) restart()
+            return
+        }
+        val changed = WireSettings.diff(old, new)
+        val running = state.value as? BridgeState.Running ?: return
+        if (changed.isEmpty()) return
+        cs.launch(Dispatchers.IO) {
+            try {
+                running.api.updateSettings(changed)
+            } catch (e: RpcException) {
+                thisLogger().warn("Robot Hub: settings.update failed: $e")
+            }
+        }
+    }
+
     /** Runs [listener] for every event in [cs] until [parent] is disposed. */
     fun addListener(parent: Disposable, listener: suspend (BridgeEvent) -> Unit) {
         val job = cs.launch { events.collect { listener(it) } }
@@ -92,12 +151,17 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
     private suspend fun supervise() {
         val crashes = ArrayDeque<Long>()
         var backoff = INITIAL_BACKOFF_MS
-        while (cs.isActive && !disposed) {
-            val node = BridgeLocator.findNode(shellPath())
-            val script = BridgeLocator.findBridgeScript()
+        while (cs.isActive && !disposed && !stopping) {
+            val settings = HubSettings.getInstance().snapshot()
+            val node = BridgeLocator.findNode(settings.nodePath, shellPath())
+            val script = BridgeLocator.findBridgeScript(settings.bridgePath)
             if (node == null || script == null) {
-                val reason = if (node == null) "Node.js not found (set ${BridgeLocator.NODE_ENV} or install node)"
-                else "bridge.js not found (set -D${BridgeLocator.BRIDGE_PROPERTY} or ${BridgeLocator.BRIDGE_ENV})"
+                val reason = when {
+                    node == null && settings.nodePath.isNotBlank() -> "Node.js not found at ${settings.nodePath} (Settings ▸ Tools ▸ LEGO Hub)"
+                    node == null -> "Node.js not found (install node or set it in Settings ▸ Tools ▸ LEGO Hub)"
+                    settings.bridgePath.isNotBlank() -> "bridge.js not found at ${settings.bridgePath} (Settings ▸ Tools ▸ LEGO Hub)"
+                    else -> "bridge.js not found (set -D${BridgeLocator.BRIDGE_PROPERTY} or ${BridgeLocator.BRIDGE_ENV})"
+                }
                 fail(reason)
                 return
             }
@@ -110,7 +174,7 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
                 thisLogger().warn("Robot Hub bridge failed", e)
                 "start failed: ${e.message}"
             }
-            if (disposed || !cs.isActive) return
+            if (disposed || stopping || !cs.isActive) return
             val now = System.currentTimeMillis()
             if (now - startedAt > STABLE_MS) backoff = INITIAL_BACKOFF_MS
             crashes.addLast(now)
@@ -144,14 +208,14 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
             val app = ApplicationInfo.getInstance()
             val info = proc.api.initialize(
                 workspaceRoots = ProjectManager.getInstance().openProjects.mapNotNull { it.basePath },
-                settings = emptyMap(), // TODO Phase 2b: settings UI → blocklypy-vscode.* keys
+                settings = WireSettings.toWire(HubSettings.getInstance().snapshot()),
                 clientName = app.versionName,
                 clientVersion = app.fullVersion,
             )
             thisLogger().info("Robot Hub bridge ${info.bridgeVersion} ready (protocol ${info.protocolVersion}, layers ${info.layers})")
             _state.value = BridgeState.Running(proc.api, info)
             val code = proc.awaitExit()
-            if (disposed) return "disposed"
+            if (disposed || stopping) return "stopped"
             val reason = "bridge exited with code $code"
             thisLogger().warn("$reason; stderr tail:\n${proc.stderrTail().joinToString("\n")}")
             return reason
@@ -161,7 +225,7 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
             return "initialize failed: ${e.message}"
         } finally {
             // On dispose/scope cancellation, leave the process to dispose() for a clean shutdown.
-            if (!disposed && cs.isActive) {
+            if (!disposed && !stopping && cs.isActive) {
                 if (current === proc) current = null
                 if (proc.process.isAlive) proc.destroy()
             }
@@ -176,6 +240,11 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
 
     private fun handleNotification(method: String, params: JsonElement?) {
         val event = BridgeEvent.parse(method, params)
+        if (event is BridgeEvent.Log) {
+            // Phase 3/4 adds a console; until then the upstream debug channel goes to idea.log.
+            if (!event.isClear) thisLogger().debug("bridge log: ${event.message}")
+            return
+        }
         if (event is BridgeEvent.Refresh) {
             debounceRefresh(event)
         } else if (!_events.tryEmit(event)) {
@@ -198,21 +267,36 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
         }
     }
 
-    /** Bridge → IDE requests (§7). Safe defaults until the Phase 2b dialogs exist. */
+    /** Bridge → IDE requests (§7). Dialogs run on the EDT; this coroutine just suspends until answered. */
     private suspend fun handleBridgeRequest(method: String, params: JsonElement?): JsonElement {
         val p = params.asObject()
         return when (method) {
             "ui.message" -> {
-                val type = when (p.str("level")) {
-                    "error" -> NotificationType.ERROR
-                    "warn" -> NotificationType.WARNING
-                    else -> NotificationType.INFORMATION
+                val level = p.str("level") ?: "info"
+                val message = p.str("message") ?: ""
+                val items = p.strings("items")
+                val choice = if (items.isEmpty()) {
+                    notify(message, notificationType(level))
+                    null
+                } else {
+                    BridgeDialogs.message(level, message, items, p.bool("modal") ?: false)
                 }
-                notify(p.str("message") ?: "", type) // TODO Phase 2b: modal / items → dialog with choices
-                buildJsonObject { put("choice", JsonNull) }
+                buildJsonObject { put("choice", choice) }
             }
-            "ui.quickPick" -> buildJsonObject { put("index", JsonNull) } // TODO Phase 2b: JBPopup chooser
-            "ui.inputBox" -> buildJsonObject { put("value", JsonNull) } // TODO Phase 2b: input dialog
+            "ui.quickPick" -> {
+                val items = (p["items"] as? JsonArray)?.map { item ->
+                    val o = item.asObject()
+                    QuickPickItem(o.str("label") ?: "", o.str("description"), o.str("detail"))
+                } ?: emptyList()
+                val index = BridgeDialogs.quickPick(p.str("title"), p.str("placeHolder"), items)
+                buildJsonObject { put("index", index) }
+            }
+            "ui.inputBox" -> {
+                val value = BridgeDialogs.inputBox(
+                    p.str("title"), p.str("prompt"), p.str("value"), p.str("placeHolder"), p.bool("password") ?: false,
+                )
+                buildJsonObject { put("value", value) }
+            }
             "fs.read" -> buildJsonObject { put("text", JsonNull) }
             "editor.saveAll" -> {
                 withContext(Dispatchers.IO) {
@@ -225,6 +309,12 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
             }
             else -> throw RpcException(RpcErrorCodes.METHOD_NOT_FOUND, "$method is not supported by the IDE")
         }
+    }
+
+    private fun notificationType(level: String) = when (level) {
+        "error" -> NotificationType.ERROR
+        "warn" -> NotificationType.WARNING
+        else -> NotificationType.INFORMATION
     }
 
     private fun notify(message: String, type: NotificationType) {

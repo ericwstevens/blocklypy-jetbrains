@@ -25,6 +25,15 @@ All significant updates to the "blocklypy" extension are tracked in this file.
   `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name>`).
 - The plugin now starts the Node bridge in the background, talks to it over
   JSON-RPC and restarts it if it crashes (no UI for it yet).
+- Add a `LEGO Hub` tool window to scan for hubs and connect, disconnect, stop
+  the program or restart the bridge; double-click a hub to connect.
+- Add a status bar item that shows the hub name and connection state and opens
+  the tool window.
+- Add a `Tools ▸ LEGO Hub` settings page (Node.js and bridge paths, auto-connect
+  to the last hub, connection, visibility and idle-disconnect timeouts). The
+  plugin reconnects to the last hub once per session when it shows up.
+- Bridge prompts (choices, text input, messages with buttons) now open IDE
+  dialogs.
 
 ### Changed
 
