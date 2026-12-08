@@ -158,10 +158,12 @@ Prove the riskiest assumptions before building anything on top of them.
 
 ### Phase 4: REPL and console polish (1–2 days)
 
-- [ ] A REPL console tab (`ConsoleViewImpl` + input field) connected to `repl.*`.
-- [ ] stdin forwarding for running programs (`stdin-helper.ts`).
+- [x] A REPL console tab (`ConsoleViewImpl` + input field) connected to `repl.*`.
+- [x] stdin forwarding for running programs (`stdin-helper.ts`).
 
 **Done when:** you can type `1+1` and `hub.battery.voltage()` in the REPL and get answers back from the robot.
+
+**Phase 4 result (2026-12-08):** done. Hardware e2e (`tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub Ruby-v1 --repl --no-multi`) passes 12/12: REPL `1+1` → `2`, battery 8213 mV, and `input()` via `stdin.write`. The visual check of the REPL tab (history, Interrupt, Busy) and of run-console input passed in a sandbox PyCharm. Line endings sent to the hub are normalised to `\r`.
 **Sub-agents:** `intellij-plugin-dev`, `hub-tester`.
 **Robot:** yes.
 
