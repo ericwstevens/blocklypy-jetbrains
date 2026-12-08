@@ -120,6 +120,8 @@ Prove the riskiest assumptions before building anything on top of them.
 - [x] Add Jest tests for the shim and the RPC server, run with the existing `jest` setup and a mocked layer (`mock-layer.ts` / `mock-client.ts` already exist).
 
 **Done when:** a scripted RPC session (`bridge/test/rpc.e2e.ts`) connects, runs a program and receives its stdout, both against the mock client and on the robot.
+
+**Phase 1 result (2026-12-08):** done. `node dist/rpc-e2e.js --mock` and `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub Ruby-v1` both pass 9/9 (initialize → scan → connect → compileAndRun `hello.py` → stdout → finished → disconnect → shutdown, exit 0). Protocol: `docs/rpc-protocol.md` v1.
 **Sub-agents:** `Plan` (protocol design review), `bridge-dev`, `hub-tester`.
 **Robot:** yes, for the e2e test.
 
