@@ -16,7 +16,6 @@ import com.intellij.openapi.application.readAction
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.project.Project
-import com.intellij.openapi.roots.ProjectFileIndex
 import com.intellij.openapi.vfs.LocalFileSystem
 import dev.jbport.robothub.bridge.BridgeEvent
 import dev.jbport.robothub.bridge.BridgeService
@@ -216,17 +215,7 @@ class HubProgramProcessHandler(
     }
 
     /** Every unsaved `.py` buffer of the project (shadows disk content for the program and its imports). */
-    private suspend fun unsavedDocuments(): List<DocumentText> = readAction {
-        val fdm = FileDocumentManager.getInstance()
-        val index = ProjectFileIndex.getInstance(project)
-        fdm.unsavedDocuments.mapNotNull { doc ->
-            val vf = fdm.getFile(doc) ?: return@mapNotNull null
-            if (!vf.isInLocalFileSystem || !vf.name.endsWith(".py", ignoreCase = true)) return@mapNotNull null
-            val path = vf.toNioPath()
-            if (!index.isInContent(vf) && path != file) return@mapNotNull null
-            DocumentText(path.toString(), doc.text)
-        }
-    }
+    private suspend fun unsavedDocuments(): List<DocumentText> = readAction { UnsavedDocuments.python(project, file) }
 
     /** `stop`, then give the hub [STOP_TIMEOUT_MS] to report `finished` before detaching anyway. */
     private suspend fun stopAndWait() {

@@ -41,15 +41,19 @@ import kotlin.math.sin
 /**
  * Debug-only "Open Webview Test Panel" (Tools menu): an editor tab that hosts any of the four upstream bundles
  * with fake host messages, to check the JCEF round trip and the theme mapping. Shown in internal mode
- * (`-Didea.is.internal=true`) or with `-Djbport.webview.test=true` (set by `runIde`).
+ * (`-Didea.is.internal=true`) or with `-Djbport.webview.testPanel=true` / `-Djbport.webview.test=true`
+ * (both set by `runIde`); hidden otherwise.
  */
 class OpenWebviewTestPanelAction : DumbAwareAction() {
     override fun getActionUpdateThread() = ActionUpdateThread.BGT
 
     override fun update(e: AnActionEvent) {
         e.presentation.isEnabledAndVisible = e.project != null &&
-            (ApplicationManager.getApplication().isInternal || java.lang.Boolean.getBoolean("jbport.webview.test"))
+            (ApplicationManager.getApplication().isInternal || isEnabledByProperty())
     }
+
+    private fun isEnabledByProperty() =
+        java.lang.Boolean.getBoolean("jbport.webview.testPanel") || java.lang.Boolean.getBoolean("jbport.webview.test")
 
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return

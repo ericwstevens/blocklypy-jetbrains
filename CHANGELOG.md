@@ -6,6 +6,11 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- LEGO project files (`.llsp3`, `.llsp`, `.lms`, `.lmsp`, `.ev3`, `.ev3m`, `.rbf`,
+  `.proj`) open in a viewer tab with block preview, pseudocode, Python and call
+  graph views (reloads when the file changes); *Convert to Python* writes the
+  code to a `.py` file next to it; *Show Hub Program Dependency Graph* shows a
+  live import graph for Python files.
 - JCEF webview hosting: the upstream Blocklypy, Python preview, Datalog and
   Autodetect pages run unchanged in the IDE through an `acquireVsCodeApi` shim,
   served from plugin resources and themed from the IDE's light/dark Look-and-Feel.

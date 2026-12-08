@@ -26,6 +26,10 @@
         <configurationType implementation="dev.jbport.robothub.run.LegoHubRunConfigurationType"/>
         <runConfigurationProducer implementation="dev.jbport.robothub.run.LegoHubRunConfigurationProducer"/>
         <fileEditorProvider implementation="dev.jbport.robothub.webview.WebviewTestEditorProvider"/>
+        <fileType name="LEGO Project" implementationClass="dev.jbport.robothub.lego.LegoProjectFileType" fieldName="INSTANCE"
+                  extensions="llsp3;llsp;lms;lmsp;ev3;ev3m;rbf;proj"/>
+        <fileEditorProvider implementation="dev.jbport.robothub.lego.LegoViewerEditorProvider"/>
+        <fileEditorProvider implementation="dev.jbport.robothub.preview.PythonPreviewEditorProvider"/>
     </extensions>
 
     <applicationListeners>
@@ -79,8 +83,36 @@
             <action id="dev.jbport.robothub.ClearRepl" class="dev.jbport.robothub.repl.ClearReplAction"
                     text="Clear" description="Clear the REPL output" icon="AllIcons.Actions.GC"/>
         </group>
+        <group id="dev.jbport.robothub.LegoViewerToolbar" text="LEGO Viewer">
+            <action id="dev.jbport.robothub.LegoShowPreview" class="dev.jbport.robothub.lego.ShowLegoPreviewAction"
+                    text="Preview" description="Show the block preview of the LEGO program"/>
+            <action id="dev.jbport.robothub.LegoShowPseudo" class="dev.jbport.robothub.lego.ShowLegoPseudoAction"
+                    text="Pseudocode" description="Show the program as pseudocode"/>
+            <action id="dev.jbport.robothub.LegoShowPycode" class="dev.jbport.robothub.lego.ShowLegoPycodeAction"
+                    text="Python" description="Show the program converted to Python"/>
+            <action id="dev.jbport.robothub.LegoShowGraph" class="dev.jbport.robothub.lego.ShowLegoGraphAction"
+                    text="Call Graph" description="Show the call graph of the program"/>
+            <separator/>
+            <action id="dev.jbport.robothub.LegoPreviousView" class="dev.jbport.robothub.lego.PreviousLegoViewAction"
+                    text="Previous View" description="Show the previous view of the LEGO program" icon="AllIcons.Actions.Back"/>
+            <action id="dev.jbport.robothub.LegoNextView" class="dev.jbport.robothub.lego.NextLegoViewAction"
+                    text="Next View" description="Show the next view of the LEGO program" icon="AllIcons.Actions.Forward"/>
+            <separator/>
+            <action id="dev.jbport.robothub.ConvertToPython" class="dev.jbport.robothub.lego.ConvertToPythonAction"
+                    text="Convert to Python" description="Write the LEGO program as Python code to a .py file next to it and open it"
+                    icon="/icons/legoFile.svg">
+                <add-to-group group-id="ProjectViewPopupMenu" anchor="last"/>
+                <add-to-group group-id="EditorTabPopupMenu" anchor="last"/>
+            </action>
+        </group>
+        <action id="dev.jbport.robothub.ShowDependencyGraph" class="dev.jbport.robothub.preview.ShowDependencyGraphAction"
+                text="Show Hub Program Dependency Graph" description="Show the import graph of this Python file and its local modules beside it"
+                icon="/icons/dependencyGraph.svg">
+            <add-to-group group-id="EditorContextBarMenu" anchor="last"/>
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
         <action id="dev.jbport.robothub.OpenWebviewTestPanel" class="dev.jbport.robothub.webview.OpenWebviewTestPanelAction"
-                text="Open Webview Test Panel" description="Debug: host an upstream webview bundle in JCEF with fake messages (internal mode or -Djbport.webview.test=true)">
+                text="Open Webview Test Panel" description="Debug: host an upstream webview bundle in JCEF with fake messages (internal mode or -Djbport.webview.testPanel=true)">
             <add-to-group group-id="ToolsMenu" anchor="last"/>
         </action>
         <action id="dev.jbport.robothub.RunBleSpike" class="dev.jbport.robothub.spike.RunBleSpikeAction"

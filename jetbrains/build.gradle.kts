@@ -93,6 +93,7 @@ tasks {
     runIde {
         systemProperty("jbport.bridge.js", "$repoRoot/dist/bridge.js")
         systemProperty("jbport.webview.test", "true")
+        systemProperty("jbport.webview.testPanel", "true")
     }
     test {
         systemProperty("jbport.repo.root", repoRoot)

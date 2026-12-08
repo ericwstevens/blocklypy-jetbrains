@@ -46,6 +46,39 @@ data class ConnectResult(val device: DeviceInfo?, val info: List<Pair<String, St
 data class RunResult(val deviceId: String?, val file: String?, val filename: String?, val slot: Int?, val size: Int?)
 data class DocumentText(val path: String, val text: String)
 data class DiagnosticInfo(val file: String, val line: Int?, val message: String)
+/**
+ * `convert` result (upstream `convertFileToPython`). [views] lists the non-null contents in upstream order
+ * `preview, pseudo, pycode, graph`.
+ */
+data class ConvertResult(
+    val filename: String?,
+    val pycode: String?,
+    val pseudo: String?,
+    val preview: String?,
+    val graph: String?,
+    val views: List<String>,
+) {
+    /** Content for a view id (`preview`, `pseudo`, `pycode`, `graph`), or null when absent/empty. */
+    fun content(view: String): String? = when (view) {
+        "preview" -> preview
+        "pseudo" -> pseudo
+        "pycode" -> pycode
+        "graph" -> graph
+        else -> null
+    }?.takeIf { it.isNotEmpty() }
+
+    companion object {
+        fun parse(e: JsonElement?): ConvertResult {
+            val o = e.asObject()
+            return ConvertResult(o.str("filename"), o.str("pycode"), o.str("pseudo"), o.str("preview"), o.str("graph"), o.strings("views"))
+        }
+    }
+}
+
+/** `analyzeImports` result: Graphviz [svg] (may be empty), DOT source and every local module (absolute paths). */
+data class ImportGraph(val svg: String, val dot: String?, val modules: List<ModuleRef>)
+data class ModuleRef(val name: String, val path: String)
+
 /** HubOS program slot (`slots.list`). */
 data class SlotInfo(val slot: Int, val name: String?, val size: Int?, val used: Boolean)
 
@@ -258,6 +291,32 @@ class BridgeApi(val connection: RpcConnection) {
     /** Input for the running program; same conventions as [replWrite]. Fails with NotRunning (-32014). */
     suspend fun stdinWrite(text: String) {
         connection.request("stdin.write", buildJsonObject { put("text", text) })
+    }
+
+    /** LEGO file → Python, pseudocode, preview and call graph. [contentBase64] replaces reading [path]. */
+    suspend fun convert(path: String, contentBase64: String? = null, timeoutMs: Long = 60_000): ConvertResult {
+        val r = connection.request("convert", buildJsonObject {
+            put("path", path)
+            contentBase64?.let { put("contentBase64", it) }
+        }, timeoutMs)
+        return ConvertResult.parse(r)
+    }
+
+    /** Import graph of [file] and its local modules; [documents] shadow disk content (unsaved buffers). */
+    suspend fun analyzeImports(file: String, documents: List<DocumentText>? = null, timeoutMs: Long = 60_000): ImportGraph {
+        val r = connection.request("analyzeImports", buildJsonObject {
+            put("file", file)
+            documents?.let { docs ->
+                put("documents", buildJsonArray {
+                    docs.forEach { d -> add(buildJsonObject { put("path", d.path); put("text", d.text) }) }
+                })
+            }
+        }, timeoutMs).asObject()
+        val modules = (r["modules"] as? JsonArray)?.mapNotNull { m ->
+            val o = m as? JsonObject ?: return@mapNotNull null
+            ModuleRef(o.str("name") ?: "", o.str("path") ?: return@mapNotNull null)
+        } ?: emptyList()
+        return ImportGraph(r.str("svg") ?: "", r.str("dot"), modules)
     }
 
     /** Full setting keys; [JsonNull] resets to default. */

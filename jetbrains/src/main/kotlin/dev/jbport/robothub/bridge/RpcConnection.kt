@@ -44,6 +44,7 @@ object RpcErrorCodes {
     const val NOT_RUNNING = -32014
     const val COMPILE_ERROR = -32020
     const val RUN_ERROR = -32021
+    const val CONVERT_ERROR = -32022
     const val FILE_NOT_FOUND = -32030
 }
 
