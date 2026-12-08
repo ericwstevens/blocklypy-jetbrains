@@ -127,12 +127,14 @@ Prove the riskiest assumptions before building anything on top of them.
 
 ### Phase 2: Connection UI (2 days)
 
-- [ ] `BridgeService` (project-level service): spawn, JSON-RPC client (Kotlin coroutines + `kotlinx.serialization`), reconnect.
-- [ ] `LEGO Hub` tool window: devices tree, connect/disconnect actions, auto-connect to the last device, scan timeout and idle-disconnect settings.
-- [ ] Status-bar widget (`StatusBarWidgetFactory`) showing the hub name, battery and state.
-- [ ] Settings page (`Tools ▸ LEGO Hub`).
+- [x] `BridgeService` (project-level service): spawn, JSON-RPC client (Kotlin coroutines + `kotlinx.serialization`), reconnect.
+- [x] `LEGO Hub` tool window: devices tree, connect/disconnect actions, auto-connect to the last device, scan timeout and idle-disconnect settings.
+- [x] Status-bar widget (`StatusBarWidgetFactory`) showing the hub name, battery and state.
+- [x] Settings page (`Tools ▸ LEGO Hub`).
 
 **Done when:** in the sandbox IDE you can scan, connect to and disconnect from the robot from the tool window, and the status bar follows along.
+
+**Phase 2 result (2026-12-08):** done. `BridgeService` is application-level (one hub connection per machine), not project-level. Visual check passed in a sandbox PyCharm 2026.3 launched with `open` (for Bluetooth) against Ruby-v1: scan, connect, disconnect, status bar, settings banner, auto-connect. Open items: `scan` without `action` starts scanning instead of returning a snapshot (bridge or doc fix); no battery level in protocol v1; `verifyPlugin` warns about the `com.intellij.modules.python` dependency.
 **Sub-agents:** `intellij-plugin-dev`, `hub-tester` + the person for the visual check.
 **Robot:** yes.
 
