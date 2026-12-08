@@ -194,11 +194,7 @@ describe('BridgeServer with the mock hub', () => {
         );
     });
 
-    it.each([
-        Methods.Convert,
-        Methods.AnalyzeImports,
-        Methods.Autodetect,
-    ])('%s answers NotImplemented', async (method) => {
+    it.each([Methods.Autodetect])('%s answers NotImplemented', async (method) => {
         expect((await peer.request(method)).error?.code).toBe(ErrorCodes.NotImplemented);
     });
 

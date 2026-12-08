@@ -8,7 +8,8 @@
 //          --bridge <dist/bridge.js>  --scan-timeout <s> (15)  --run-timeout <s> (60)
 //          --verbose (relay bridge stderr live)
 //          --repl (also run the repl + stdin steps)  --no-multi (skip multiFile + traceback)
-// Steps: initialize → ping → notImplemented → scan → connect → compileAndRun
+// Steps: initialize → ping → notImplemented → convert (tools/fixtures/lego/hello.llsp3)
+// → analyzeImports (multi/main.py) → scan → connect → compileAndRun
 // (stdout until programState "finished") → slots (NotSupported unless HubOS) →
 // multiFile (tools/hw-tests/multi/main.py) → traceback (multi/fail.py: diagnostic
 // + programState "error" with absolute paths) → [--repl: repl (open, `1+1` → 2,
@@ -280,12 +281,27 @@ async function main(): Promise<number> {
             return '';
         })) &&
         (await step('notImplemented', async () => {
-            const err: RpcErrorObject = await client.request('convert').then(
+            const err: RpcErrorObject = await client.request('autodetect').then(
                 () => ({ code: 0, message: 'resolved' }),
                 (e: RpcErrorObject) => e,
             );
-            expect(err.code === ErrorCodes.NotImplemented, `convert → ${err.code} ${err.message}`);
-            return `convert → ${err.code}`;
+            expect(err.code === ErrorCodes.NotImplemented, `autodetect → ${err.code} ${err.message}`);
+            return `autodetect → ${err.code}`;
+        })) &&
+        // no hub needed: blocklypy + Graphviz WASM from the bundle
+        (await step('convert', async () => {
+            const r = await client.request('convert', { path: path.join(ROOT, 'tools/fixtures/lego/hello.llsp3') });
+            expect(r.views?.join(',') === 'preview,pseudo,pycode,graph', `views ${r.views}`);
+            expect(String(r.graph).includes('<svg'), 'graph is not SVG');
+            return `hello.llsp3 → ${r.views.join(',')} (py ${r.pycode.length} chars)`;
+        })) &&
+        (await step('analyzeImports', async () => {
+            const file = path.join(ROOT, 'tools/hw-tests/multi/main.py');
+            const r = await client.request('analyzeImports', { file, documents: [] });
+            const names = (r.modules as Json[]).map((m) => m.name).join(',');
+            expect(names === '__main__,helper', `modules ${names}`);
+            expect(String(r.svg).includes('<svg'), 'no SVG');
+            return `modules ${names}, svg ${r.svg.length} chars`;
         }));
 
     ok =

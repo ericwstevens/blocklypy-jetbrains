@@ -10,6 +10,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 /* eslint-disable @typescript-eslint/no-unused-vars */
 
+import { AsyncLocalStorage } from 'async_hooks';
 import * as fs from 'fs';
 import * as nodePath from 'path';
 import { bridgeEvents, log } from './log';
@@ -314,14 +315,43 @@ export class BridgeTextDocument {
 
 let activeDocument: BridgeTextDocument | undefined;
 
-/** Unsaved IDE buffers (compileAndRun `documents`), keyed by resolved fs path. */
-const openDocuments = new Map<string, BridgeTextDocument>();
 /** Asks the IDE for an unsaved buffer (`fs.read`); undefined → read disk. */
 export type DocumentProvider = (fsPath: string) => Promise<string | undefined>;
-let documentProvider: DocumentProvider | undefined;
-const providerCache = new Map<string, Promise<string | undefined>>();
+
+/** Unsaved IDE buffers (`documents` params) and binary overlays, keyed by resolved fs path. */
+interface DocumentSession {
+    docs: Map<string, BridgeTextDocument>;
+    provider?: DocumentProvider;
+    providerCache: Map<string, Promise<string | undefined>>;
+    /** bytes served by workspace.fs.readFile instead of disk (convert `contentBase64`) */
+    binaries: Map<string, Uint8Array>;
+}
 
 const docKey = (p: string) => nodePath.resolve(p);
+
+function newSession(
+    documents: { fsPath: string; content: string }[],
+    provider?: DocumentProvider,
+    binaries?: { fsPath: string; content: Uint8Array }[],
+): DocumentSession {
+    const docs = new Map<string, BridgeTextDocument>();
+    for (const d of documents) {
+        const doc = new BridgeTextDocument(d.fsPath, d.content);
+        doc.isDirty = true;
+        docs.set(docKey(d.fsPath), doc);
+    }
+    return {
+        docs,
+        provider,
+        providerCache: new Map(),
+        binaries: new Map((binaries ?? []).map((b) => [docKey(b.fsPath), b.content])),
+    };
+}
+
+/** compileAndRun's session (__setDocumentSession); scoped sessions shadow it. */
+let globalSession = newSession([]);
+const scopedSession = new AsyncLocalStorage<DocumentSession>();
+const session = () => scopedSession.getStore() ?? globalSession;
 
 /**
  * Bridge API (not part of vscode): set the document that upstream code sees as
@@ -334,7 +364,7 @@ export function __setActiveDocument(
         activeDocument = undefined;
         return;
     }
-    const open = openDocuments.get(docKey(doc.fsPath));
+    const open = session().docs.get(docKey(doc.fsPath));
     if (open && open.getText() === doc.content) activeDocument = open;
     else activeDocument = new BridgeTextDocument(doc.fsPath, doc.content, doc.languageId ?? 'python');
 }
@@ -348,14 +378,7 @@ export function __setDocumentSession(
     documents: { fsPath: string; content: string }[],
     provider?: DocumentProvider,
 ) {
-    openDocuments.clear();
-    providerCache.clear();
-    for (const d of documents) {
-        const doc = new BridgeTextDocument(d.fsPath, d.content);
-        doc.isDirty = true;
-        openDocuments.set(docKey(d.fsPath), doc);
-    }
-    documentProvider = provider;
+    globalSession = newSession(documents, provider);
 }
 
 /** Bridge API: end the document session (disk is the only source again). */
@@ -363,19 +386,37 @@ export function __clearDocumentSession() {
     __setDocumentSession([], undefined);
 }
 
+/**
+ * Bridge API: run `fn` with its own document session (same meaning as
+ * __setDocumentSession, plus `binaries` for workspace.fs.readFile). Only code
+ * running inside `fn` (incl. its async continuations) sees it, so concurrent
+ * requests (analyzeImports, convert, compileAndRun) do not see each other's buffers.
+ */
+export function __runWithDocumentSession<T>(
+    opts: {
+        documents?: { fsPath: string; content: string }[];
+        provider?: DocumentProvider;
+        binaries?: { fsPath: string; content: Uint8Array }[];
+    },
+    fn: () => Promise<T>,
+): Promise<T> {
+    return scopedSession.run(newSession(opts.documents ?? [], opts.provider, opts.binaries), fn);
+}
+
 /** Unsaved text for a path, if the IDE has one (session documents, then provider). */
 async function overlayText(fsPath: string): Promise<string | undefined> {
+    const s = session();
     const key = docKey(fsPath);
-    const open = openDocuments.get(key);
+    const open = s.docs.get(key);
     if (open) return open.getText();
-    if (!documentProvider || !/\.py$/i.test(key)) return undefined;
-    let pending = providerCache.get(key);
+    if (!s.provider || !/\.py$/i.test(key)) return undefined;
+    let pending = s.providerCache.get(key);
     if (!pending) {
-        pending = documentProvider(key).catch((e: unknown) => {
+        pending = s.provider(key).catch((e: unknown) => {
             log('warn', `[shim] document provider failed for ${key}:`, e);
             return undefined;
         });
-        providerCache.set(key, pending);
+        s.providerCache.set(key, pending);
     }
     return pending;
 }
@@ -400,10 +441,13 @@ const fileSystem = {
             st = await fs.promises.stat(uri.fsPath);
         } catch (e) {
             // an unsaved buffer that was never written to disk still counts as a file
-            const open = openDocuments.get(docKey(uri.fsPath));
-            if (!open) throw e;
+            const s = session();
+            const open = s.docs.get(docKey(uri.fsPath));
+            const bin = s.binaries.get(docKey(uri.fsPath));
+            if (!open && !bin) throw e;
             const now = Date.now();
-            return { type: FileType.File, ctime: now, mtime: now, size: open.getText().length };
+            const size = open ? open.getText().length : bin!.byteLength;
+            return { type: FileType.File, ctime: now, mtime: now, size };
         }
         return {
             type: st.isDirectory()
@@ -417,6 +461,8 @@ const fileSystem = {
         };
     },
     async readFile(uri: Uri): Promise<Uint8Array> {
+        const bin = session().binaries.get(docKey(uri.fsPath));
+        if (bin) return new Uint8Array(bin); // a copy with its own ArrayBuffer: upstream passes `.buffer` on
         const text = await overlayText(uri.fsPath);
         if (text !== undefined) return toUint8(Buffer.from(text, 'utf8'));
         return toUint8(await fs.promises.readFile(uri.fsPath));
@@ -491,7 +537,7 @@ export const workspace = {
         return roots?.map((r, index) => ({ uri: Uri.file(r), name: nodePath.basename(r), index }));
     },
     get textDocuments(): BridgeTextDocument[] {
-        const docs = Array.from(openDocuments.values());
+        const docs = Array.from(session().docs.values());
         if (activeDocument && !docs.includes(activeDocument)) docs.unshift(activeDocument);
         return docs;
     },

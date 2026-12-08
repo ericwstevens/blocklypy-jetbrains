@@ -18,10 +18,12 @@ import { runOptions, runPhase1Async, runPhase2Async } from '../src/logic/run';
 import { hasState, onStateChange, StateProp } from '../src/logic/state';
 import { plotManager } from '../src/plot/plot';
 import { HUBOS_SPIKE_SLOTS } from '../src/spike';
+import { analyzeImports, convertLegoFile } from './convert';
 import { bridgeEvents, log } from './log';
 import { logDebug } from './overrides/debug-channel';
 import { RpcConnection, RpcError } from './rpc-connection';
 import {
+    AnalyzeImportsParams,
     CancelProgressParams,
     ClientMethods,
     ClientNotifications,
@@ -30,6 +32,7 @@ import {
     ConnectParams,
     ConnectResult,
     ConnectionStateValue,
+    ConvertParams,
     DeviceInfo,
     ErrorCodes,
     FsReadResult,
@@ -98,6 +101,8 @@ export const IMPLEMENTED_METHODS: string[] = [
     Methods.ReplClose,
     Methods.StdinWrite,
     Methods.SettingsUpdate,
+    Methods.Convert,
+    Methods.AnalyzeImports,
 ];
 
 const DEVICE_FOUND_THROTTLE_MS = 2000;
@@ -491,6 +496,8 @@ export class BridgeServer {
         handle(Methods.ReplWrite, (p: InputWriteParams) => this.writeInput(p, true));
         handle(Methods.ReplClose, () => this.replClose());
         handle(Methods.StdinWrite, (p: InputWriteParams) => this.writeInput(p, false));
+        handle(Methods.Convert, (p: ConvertParams) => convertLegoFile(p));
+        handle(Methods.AnalyzeImports, (p: AnalyzeImportsParams) => analyzeImports(p, this.fsRead));
         handle(Methods.SettingsUpdate, (p: SettingsUpdateParams) => {
             this.applySettings(p.settings);
             return {};

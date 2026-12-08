@@ -12,6 +12,8 @@
     <!-- Plugin ID, not the com.intellij.modules.python alias: the verifier resolves the alias to a
          content module of com.jetbrains.sh and reports it missing. Matches bundledPlugin("PythonCore"). -->
     <depends>PythonCore</depends>
+    <!-- JCEF (embedded Chromium) for the webview panels; a bundled plugin since 2026.x. -->
+    <depends>com.intellij.modules.jcef</depends>
 
     <extensions defaultExtensionNs="com.intellij">
         <toolWindow id="LEGO Hub" anchor="right" icon="/icons/hub.svg"
@@ -23,6 +25,7 @@
                                 implementation="dev.jbport.robothub.statusbar.HubStatusBarWidgetFactory"/>
         <configurationType implementation="dev.jbport.robothub.run.LegoHubRunConfigurationType"/>
         <runConfigurationProducer implementation="dev.jbport.robothub.run.LegoHubRunConfigurationProducer"/>
+        <fileEditorProvider implementation="dev.jbport.robothub.webview.WebviewTestEditorProvider"/>
     </extensions>
 
     <applicationListeners>
@@ -76,6 +79,10 @@
             <action id="dev.jbport.robothub.ClearRepl" class="dev.jbport.robothub.repl.ClearReplAction"
                     text="Clear" description="Clear the REPL output" icon="AllIcons.Actions.GC"/>
         </group>
+        <action id="dev.jbport.robothub.OpenWebviewTestPanel" class="dev.jbport.robothub.webview.OpenWebviewTestPanelAction"
+                text="Open Webview Test Panel" description="Debug: host an upstream webview bundle in JCEF with fake messages (internal mode or -Djbport.webview.test=true)">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
         <action id="dev.jbport.robothub.RunBleSpike" class="dev.jbport.robothub.spike.RunBleSpikeAction"
                 text="Run BLE Scan Spike" description="Spawn Node and scan for LEGO hubs over Bluetooth (Phase 0 spike)">
             <add-to-group group-id="ToolsMenu" anchor="last"/>

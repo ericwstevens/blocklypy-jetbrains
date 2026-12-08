@@ -6,6 +6,13 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- JCEF webview hosting: the upstream Blocklypy, Python preview, Datalog and
+  Autodetect pages run unchanged in the IDE through an `acquireVsCodeApi` shim,
+  served from plugin resources and themed from the IDE's light/dark Look-and-Feel.
+- Bridge: convert LEGO project files (`convert`: Python code, pseudocode,
+  block preview and call graph) and build the Python import graph
+  (`analyzeImports`, rendered to SVG) for the IDE's viewer tabs; adds small
+  `.llsp3`/`.ev3` sample projects under `tools/fixtures/lego/`.
 - REPL tab in the LEGO Hub tool window (history, Interrupt, Clear), and typed
   input in the run console goes to the running program's `input()`.
 - LEGO Hub run configuration and *Run Current File on Hub* (Ctrl+Alt+F5): run

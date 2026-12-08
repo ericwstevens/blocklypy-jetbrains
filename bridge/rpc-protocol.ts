@@ -63,6 +63,8 @@ export const ErrorCodes = {
     NotRunning: -32014,
     CompileError: -32020,
     RunError: -32021,
+    /** convert / analyzeImports: blocklypy, the import parser or Graphviz failed */
+    ConvertError: -32022,
     FileNotFound: -32030,
 } as const;
 export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];
@@ -252,6 +254,46 @@ export interface SlotsClearParams {
 /** repl.write / stdin.write: what the user typed plus "\n" (Ctrl-C "\u0003", Ctrl-D "\u0004") */
 export interface InputWriteParams {
     text: string;
+}
+
+/** LEGO viewer tabs, in upstream order (BlocklypyViewerProvider ViewType, minus "loading"). */
+export type ViewerView = 'preview' | 'pseudo' | 'pycode' | 'graph';
+
+export interface ConvertParams {
+    /** absolute path of the LEGO project file (.llsp3, .lms, .ev3, …) */
+    path: string;
+    /** file bytes; when given, the bridge does not read `path` (it still names the file) */
+    contentBase64?: string;
+}
+/** Upstream convertFileToPython() result: what the viewer webview shows per view. */
+export interface ConvertResult {
+    /** project name(s), e.g. "hello" */
+    filename: string;
+    /** Python code (webview view "pycode") */
+    pycode: string | null;
+    /** pseudocode (view "pseudo") */
+    pseudo: string | null;
+    /** block preview (view "preview"): SVG markup, or a data:image/jpg URL (WeDo 2.0) */
+    preview: string | null;
+    /** call graph rendered by Graphviz (view "graph"): SVG markup */
+    graph: string | null;
+    /** views with content, in upstream order; the first one is the initial view */
+    views: ViewerView[];
+}
+
+export interface AnalyzeImportsParams {
+    /** absolute path of the entry .py file */
+    file: string;
+    /** unsaved editor buffers; absent → the bridge asks fs.read per module */
+    documents?: OpenDocument[];
+}
+export interface AnalyzeImportsResult {
+    /** dependency graph rendered by Graphviz (webview `setContent` content); "" if none */
+    svg: string;
+    /** Graphviz DOT source of the graph; null if none */
+    dot: string | null;
+    /** entry module ("__main__") and every local module it imports, transitively */
+    modules: { name: string; path: string }[];
 }
 
 export interface SettingsUpdateParams {

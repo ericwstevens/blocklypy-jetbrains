@@ -26,7 +26,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"workspaceRoots":["/proj"],"settings":{"blocklypy-vscode.autoconnect-last-device":false},"clientInfo":{"name":"PyCharm","version":"2026.3"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update"],"layers":["ble","usb"]}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update","convert","analyzeImports"],"layers":["ble","usb"]}}}
 ```
 
 ## 3. Error codes
@@ -50,10 +50,11 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | -32014 | NotRunning | `repl.write` while the REPL is not running; `stdin.write` while nothing runs. |
 | -32020 | CompileError | Compilation failed (`data.file`); details also in `stderr` + `diagnostic`. |
 | -32021 | RunError | Upload/start failed (`data.file`), or the hub refused/failed a slot operation. |
-| -32030 | FileNotFound | Program file unreadable and no buffer given. |
+| -32022 | ConvertError | `convert`/`analyzeImports` failed: blocklypy, the Python import parser or Graphviz threw (`message` = its text, `data.file`). |
+| -32030 | FileNotFound | Program / LEGO / entry file unreadable and no buffer (`documents`, `contentBase64`) given. |
 
 ```json
-← {"jsonrpc":"2.0","id":7,"error":{"code":-32001,"message":"convert is not implemented yet"}}
+← {"jsonrpc":"2.0","id":7,"error":{"code":-32001,"message":"autodetect is not implemented yet"}}
 ```
 
 ## 4. IDE → bridge requests
@@ -77,7 +78,9 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | `repl.write` | `{text}` | `{}` once sent to the hub | ✓ |
 | `repl.close` | `{}` | `{}` | ✓ |
 | `stdin.write` | `{text}` | `{}` once sent to the hub | ✓ |
-| `convert`, `analyzeImports`, `autodetect` | — | — | NotImplemented (Phase 5/6) |
+| `convert` | `{path, contentBase64?}` | `ConvertResult` (below) | ✓ |
+| `analyzeImports` | `{file, documents?: [{path, text}]}` | `{svg, dot: string\|null, modules: [{name, path}]}` (below) | ✓ |
+| `autodetect` | — | — | NotImplemented (Phase 5/6) |
 
 `DeviceInfo` = `{deviceId, name, deviceType ("pybricks-ble", "hubos-usb", "mock", …), os ("pybricks"|"hubos"|"mock"), rssi: number|null, layer ("ble"|"usb"|"mock")}`. `deviceId` is stable per hub name and type (e.g. `"pybricks-ble:Ruby-v1"`) and is what the IDE should remember for auto-connect.
 
@@ -114,6 +117,19 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 → {"jsonrpc":"2.0","id":13,"method":"repl.close","params":{}}
 ← {"jsonrpc":"2.0","id":13,"result":{}}
 ← {"jsonrpc":"2.0","method":"programState","params":{"deviceId":"pybricks-ble:Ruby-v1","state":"finished","mode":"repl"}}
+```
+
+**LEGO viewer and Python preview (`convert`, `analyzeImports`).** The computation behind upstream's two read-only custom editors (`BlocklypyViewerProvider`, `PythonPreviewProvider`); the IDE hosts the unchanged webviews and posts the messages itself. Neither needs a hub. **Graphviz runs in the bridge** (as in the VS Code extension host; the WASM is inlined in `@hpcc-js/wasm-graphviz`'s JS and bundled into `dist/bridge.js`, no extra asset); the webviews only display finished SVG.
+- `convert {path, contentBase64?}` runs upstream `convertFileToPython` (blocklypy, all LEGO formats: `.llsp3 .llsp .lms .lmsp .ev3 .ev3m .rbf .proj`). `contentBase64` (file bytes, e.g. an unsaved/virtual file) replaces reading `path`; `path` still names the file. `.proj` (WeDo 2.0) also reads `<name>/LobbyPreview.jpg` from disk if present. Result, with upstream's field names:
+  `{filename, pycode, pseudo, preview, graph, views}`: `pycode`/`pseudo` text (`\r\n` line ends), `preview` SVG markup or a `data:image/jpg;base64,…` URL (WeDo), `graph` Graphviz SVG of the call graph; each `null` when absent. `views` lists the non-null ones in upstream order `preview, pseudo, pycode, graph` (EV3/SPIKE-2 files have no `preview`). Viewer webview: initial view = `views[0]`; post `{command:"showView", view, content: result[view]}` (rotate through `views` like upstream `nextView`); `{command:"setErrorLine", line, message}` stays IDE-side.
+- `analyzeImports {file, documents?}` = upstream `PythonPreviewProvider.refreshWebviewAsync`: collects `file` (`__main__`) and every local module it imports (`import a.b` / `from a.b import …` → `<dir of file>/a/b.py`, transitively; upstream rules), then renders blocklypy's module dependency graph. `documents` works as for `compileAndRun` (absent → one `fs.read` per module). Result: `svg` (`""` when there is no graph) → post `{command:"setContent", content: svg}`; `dot` (DOT source, or `null`); `modules` `[{name, path}]` (absolute paths) — upstream re-renders when any of these files changes, so the IDE should watch them. Missing entry file → `FileNotFound`; a parse failure → `ConvertError` (upstream keeps the old graph; the IDE should too).
+- Both run concurrently with other requests (including a `compileAndRun`); their `documents` are private to the request.
+
+```json
+→ {"jsonrpc":"2.0","id":14,"method":"convert","params":{"path":"/proj/hello.llsp3"}}
+← {"jsonrpc":"2.0","id":14,"result":{"filename":"hello.llsp3","pycode":"\"\"\"\r\nProject:    hello\r\n…","pseudo":"flipperevents_whenProgramStarts()\r\n…","preview":"<svg …>…</svg>","graph":"<?xml …?>\n<svg …>…</svg>\n","views":["preview","pseudo","pycode","graph"]}}
+→ {"jsonrpc":"2.0","id":15,"method":"analyzeImports","params":{"file":"/proj/main.py","documents":[]}}
+← {"jsonrpc":"2.0","id":15,"result":{"svg":"<?xml …?>\n<svg …>…</svg>\n","dot":"digraph { … }","modules":[{"name":"__main__","path":"/proj/main.py"},{"name":"helper","path":"/proj/helper.py"}]}}
 ```
 
 **`compileAndRun` and unsaved buffers.** The bridge never writes user files.
@@ -205,5 +221,5 @@ The bridge waits without a timeout for UI requests (the user may take time). If 
 ## 8. Testing
 
 - `npm run test:bridge`: Jest, in-memory streams + mock hub (`bridge/test/rpc-server.test.ts`).
-- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback), and with `--repl` the REPL (`1+1`, battery voltage) and stdin (`tools/hw-tests/echo-input.py`) steps. REPL/stdin Jest tests: `bridge/test/rpc-repl.test.ts` (the mock REPL evaluates arithmetic, `print(…)` and `….battery.voltage()`; a mock program that calls `input("…")` prints the prompt and `[mock hub] input: <line>`). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). The mock hub turns `raise X("…")` in a compiled user module into a traceback.
+- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback), and with `--repl` the REPL (`1+1`, battery voltage) and stdin (`tools/hw-tests/echo-input.py`) steps. REPL/stdin Jest tests: `bridge/test/rpc-repl.test.ts` (the mock REPL evaluates arithmetic, `print(…)` and `….battery.voltage()`; a mock program that calls `input("…")` prints the prompt and `[mock hub] input: <line>`). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). `convert`/`analyzeImports`: `bridge/test/rpc-convert.test.ts` (real blocklypy + Graphviz) with the synthetic LEGO fixtures `tools/fixtures/lego/hello.llsp3` and `hello.ev3` (regenerate with `node tools/fixtures/lego/make-fixtures.js`); the e2e runs both methods against the bundle too. The mock hub turns `raise X("…")` in a compiled user module into a traceback.
 - Hardware (macOS): `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name> [--repl]`.

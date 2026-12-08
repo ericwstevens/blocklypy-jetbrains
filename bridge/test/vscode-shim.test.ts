@@ -6,6 +6,7 @@ import { settings } from '../settings';
 import { cancelProgress, setUiHandlers } from '../ui';
 import {
     __clearDocumentSession,
+    __runWithDocumentSession,
     __setActiveDocument,
     __setDocumentSession,
     __setWorkspaceRoots,
@@ -152,6 +153,27 @@ describe('workspace.fs', () => {
         expect(Buffer.from(await workspace.fs.readFile(Uri.file(py))).toString()).toBe('ide');
         expect(Buffer.from(await workspace.fs.readFile(Uri.file(txt))).toString()).toBe('disk');
         expect(provider).toHaveBeenCalledTimes(1);
+    });
+
+    it('scoped sessions shadow the global one only inside their callback', async () => {
+        const p = path.join(dir, 'scoped.py');
+        const bin = path.join(dir, 'unsaved.llsp3');
+        fs.writeFileSync(p, 'disk');
+        __setDocumentSession([{ fsPath: p, content: 'global' }]);
+        const read = async (f: string) => Buffer.from(await workspace.fs.readFile(Uri.file(f))).toString();
+        const inner = __runWithDocumentSession(
+            { documents: [{ fsPath: p, content: 'scoped' }], binaries: [{ fsPath: bin, content: Buffer.from('PK') }] },
+            async () => {
+                await new Promise((r) => setTimeout(r, 10));
+                const bytes = await workspace.fs.readFile(Uri.file(bin));
+                expect(bytes.buffer.byteLength).toBe(2); // own ArrayBuffer, not a pool slice
+                expect((await workspace.fs.stat(Uri.file(bin))).size).toBe(2);
+                return [await read(p), Buffer.from(bytes).toString(), workspace.textDocuments.length];
+            },
+        );
+        expect(await read(p)).toBe('global'); // concurrent caller outside the scope
+        expect(await inner).toEqual(['scoped', 'PK', 1]);
+        await expect(workspace.fs.readFile(Uri.file(bin))).rejects.toThrow();
     });
 
     it('workspaceFolders come from the IDE roots', () => {
