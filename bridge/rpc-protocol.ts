@@ -92,6 +92,10 @@ export const Methods = {
     Convert: 'convert',
     AnalyzeImports: 'analyzeImports',
     Autodetect: 'autodetect',
+    AutodetectCreateTemplate: 'autodetect.createTemplate',
+    PlotGet: 'plot.get',
+    PlotClear: 'plot.clear',
+    PlotExport: 'plot.export',
     SettingsUpdate: 'settings.update',
 } as const;
 export type MethodName = (typeof Methods)[keyof typeof Methods];
@@ -111,6 +115,7 @@ export const Notifications = {
     Stderr: 'stderr',
     ProgramState: 'programState',
     Plot: 'plot',
+    DatalogFile: 'datalogFile',
     Log: 'log',
     Diagnostic: 'diagnostic',
     Status: 'status',
@@ -296,6 +301,25 @@ export interface AnalyzeImportsResult {
     modules: { name: string; path: string }[];
 }
 
+/** plot.get result: the current plot, as DatalogWebview `setHeaders` wants it (`null` cells = missing, upstream NaN). */
+export interface PlotGetResult {
+    /** "timestamp" first, then the plot columns */
+    columns: string[];
+    rows: (number | null)[][];
+}
+export type { PlotExportParams } from './datalog';
+export interface PlotExportResult {
+    /** the CSV written; null when there is no plot data (upstream "No plot data available.") */
+    path: string | null;
+}
+export type {
+    AutodetectResult,
+    AutodetectSizing,
+    CreateTemplateParams as AutodetectCreateTemplateParams,
+    CreateTemplateResult as AutodetectCreateTemplateResult,
+    HubTypeInfo,
+} from './autodetect';
+
 export interface SettingsUpdateParams {
     settings: Record<string, unknown>;
 }
@@ -330,11 +354,20 @@ export interface ProgramStateParams extends DeviceScoped {
     line?: number;
     message?: string;
 }
+/** Values are numbers or null (= missing, upstream NaN; JSON has no NaN). */
 export type PlotParams = DeviceScoped &
     (
-        | { kind: 'start'; columns: string[]; rows: number[][] }
-        | { kind: 'data'; row: number[] }
+        | { kind: 'start'; columns: string[]; rows: (number | null)[][] }
+        | { kind: 'data'; row: (number | null)[] }
     );
+export interface DatalogFileParams extends DeviceScoped {
+    /** absolute path of the CSV */
+    path: string;
+    /** true: rows are still appended while the plot runs; false: the file is complete */
+    streaming: boolean;
+    /** data rows in the file (header excluded) */
+    rows: number;
+}
 export interface LogParams extends DeviceScoped {
     message: string;
     file?: string;

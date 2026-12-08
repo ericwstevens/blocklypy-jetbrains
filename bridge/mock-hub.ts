@@ -11,6 +11,9 @@
 // (Pybricks mock only): echoes lines and evaluates arithmetic, print(…),
 // `….battery.voltage()`; imports/assignments are accepted silently; Ctrl-C
 // interrupts, Ctrl-D on an empty line leaves the REPL.
+// Datalog: literal `print("plot: …")` lines of the compiled main module are
+// printed in order (they reach upstream's plot parser like real hub output).
+// Autodetect: the REPL answers upstream's hub-autodetect.py with MOCK_AUTODETECT_PORTS.
 
 import { ClientClassDescriptor, DeviceOSType, StartMode } from '../src/communication/clients/base-client';
 import { MockClient } from '../src/communication/clients/mock-client';
@@ -18,13 +21,31 @@ import { BaseLayer, DeviceChangeEvent, LayerDescriptor, LayerKind } from '../src
 import { MockDeviceMetadata, MockLayer } from '../src/communication/layers/mock-layer';
 import { compiledModules, MAIN_MODULE } from '../src/logic/compile';
 import { setState, StateProp } from '../src/logic/state';
+import { HubTypeDescriptors } from '../src/pybricks/autodetect/const';
 import { BuiltinProgramId } from '../src/pybricks/ble-pybricks-service/protocol';
 import { HUBOS_SPIKE_SLOTS } from '../src/spike';
 
 export const MOCK_HUB_NAME = 'Mock SPIKE Prime';
 export const MOCK_HUBOS_HUB_NAME = 'Mock HubOS SPIKE';
 
-type Upload = { data: Uint8Array; slot: number; filename?: string; traceback?: string; inputPrompt?: string };
+type Upload = {
+    data: Uint8Array;
+    slot: number;
+    filename?: string;
+    traceback?: string;
+    inputPrompt?: string;
+    plotLines?: string[];
+};
+
+/** What the mock reports for upstream's hub-autodetect.py: [port, PUP device id] (48 = SPIKE medium motor). */
+export const MOCK_AUTODETECT_PORTS: [string, number][] = [
+    ['A', 48],
+    ['B', 48],
+    ['C', 0],
+    ['D', 61],
+    ['E', 0],
+    ['F', 62],
+];
 
 /** MockClient that "runs" uploads: echoes what it received through the real stdout path. */
 export class SelftestMockClient extends MockClient {
@@ -39,6 +60,23 @@ export class SelftestMockClient extends MockClient {
     public readonly stdinWrites: string[] = [];
     /** like a Pybricks hub's capabilities characteristic (maxWriteSize incl. the command byte) */
     public readonly capabilities = { maxWriteSize: 20, flags: 1 };
+    /**
+     * Set by the bridge's autodetect only: report the Pybricks OS so upstream
+     * autodetectPybricksHub accepts the mock (see bridge/autodetect.ts).
+     */
+    public autodetectAsPybricks = false;
+    /** the REPL was started with a script (autodetect): stop reports "not running" a moment later, like a hub */
+    private _replScripted = false;
+
+    public override get classDescriptor(): ClientClassDescriptor {
+        const d = super.classDescriptor;
+        return this.autodetectAsPybricks ? { ...d, os: DeviceOSType.Pybricks } : d;
+    }
+
+    /** like PybricksBleClient.hubType (from the hub's PnP id) */
+    public get hubType() {
+        return this.supportsRepl ? HubTypeDescriptors.find((h) => h.hubType === 'PrimeHub') : undefined;
+    }
 
     public get supportsRepl(): boolean {
         return true;
@@ -50,13 +88,20 @@ export class SelftestMockClient extends MockClient {
         filename?: string,
         _progressCb?: (incrementPct: number) => void,
     ) {
-        this._last = { data, slot, filename, traceback: mockTraceback(), inputPrompt: mockInputPrompt() };
+        this._last = {
+            data,
+            slot,
+            filename,
+            traceback: mockTraceback(),
+            inputPrompt: mockInputPrompt(),
+            plotLines: mockPlotLines(),
+        };
         this._slots.set(slot, this._last);
         return Promise.resolve();
     }
 
-    public override async action_start(slot?: number | StartMode) {
-        if (slot === StartMode.REPL) return this.startRepl();
+    public override async action_start(slot?: number | StartMode, replContent?: string) {
+        if (slot === StartMode.REPL) return this.startRepl(replContent);
         const upload = typeof slot === 'number' && this._slots.has(slot) ? this._slots.get(slot) : this._last;
         if (this.classDescriptor.requiresSlot && (typeof slot !== 'number' || !this._slots.has(slot)))
             return Promise.resolve(); // HubOS: empty slot → heart screen, nothing runs
@@ -79,6 +124,11 @@ export class SelftestMockClient extends MockClient {
                     if (line === undefined || runId !== this._runId) return; // stopped / interrupted
                     await this.handleWriteStdout(`[mock hub] input: ${line}\n`);
                 }
+                for (const line of upload?.plotLines ?? []) {
+                    if (runId !== this._runId) return;
+                    await this.handleWriteStdout(`${line}\n`);
+                    await new Promise((r) => setTimeout(r, 20));
+                }
                 if (upload?.traceback) await this.handleWriteStdout(upload.traceback);
                 else await this.handleWriteStdout('[mock hub] program finished\n');
                 setState(StateProp.Running, false);
@@ -89,7 +139,12 @@ export class SelftestMockClient extends MockClient {
 
     public override async action_stop() {
         clearTimeout(this._runTimer);
-        this.endRun();
+        if (this._replScripted) {
+            // upstream autodetect waits for Running → false *after* its stop command
+            this._replScripted = false;
+            const runId = this._runId;
+            setTimeout(() => runId === this._runId && this.endRun(), 30);
+        } else this.endRun();
         return Promise.resolve();
     }
 
@@ -104,13 +159,19 @@ export class SelftestMockClient extends MockClient {
         setState(StateProp.Running, false);
     }
 
-    private async startRepl() {
+    private async startRepl(script?: string) {
         this._runId++;
         this._repl = true;
         this._line = '';
         this._slot = BuiltinProgramId.REPL;
+        this._replScripted = !!script;
         setState(StateProp.Running, true);
         await this.handleWriteStdout('MicroPython (mock hub REPL)\r\nType "help()" for more information.\r\n>>> ');
+        // upstream sends scripts in paste mode (Ctrl-E … Ctrl-D); the mock only knows hub-autodetect.py
+        if (script && /\bAUTODETECT\b/.test(script) && /PUPDevice/.test(script)) {
+            const ports = MOCK_AUTODETECT_PORTS.map(([p, id]) => `['${p}', ${id}]`).join(', ');
+            await this.handleWriteStdout(`\r\nAUTODETECT [${ports}]\r\n>>> `);
+        }
     }
 
     public override async sendTerminalUserInputAsync(text: string) {
@@ -157,6 +218,17 @@ function mockInputPrompt(): string | undefined {
         if (m) return m[2] ?? '';
     }
     return undefined;
+}
+
+/** Literal `print("plot: …")` / `print('plot: …')` lines of the compiled main module, in order. */
+function mockPlotLines(): string[] {
+    const main = Array.from(compiledModules.values()).find((m) => m.usercode && m.name === MAIN_MODULE);
+    const out: string[] = [];
+    for (const line of main?.content.split(/\r?\n/) ?? []) {
+        const m = /^\s*print\(\s*(['"])(plot:[^'"]*)\1\s*\)\s*(#.*)?$/.exec(line);
+        if (m) out.push(m[2]);
+    }
+    return out;
 }
 
 /** Tiny REPL evaluator: one result line per expression statement (incl. "\r\n"). */

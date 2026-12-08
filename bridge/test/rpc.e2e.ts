@@ -8,17 +8,22 @@
 //          --bridge <dist/bridge.js>  --scan-timeout <s> (15)  --run-timeout <s> (60)
 //          --verbose (relay bridge stderr live)
 //          --repl (also run the repl + stdin steps)  --no-multi (skip multiFile + traceback)
-// Steps: initialize → ping → notImplemented → convert (tools/fixtures/lego/hello.llsp3)
+//          --plot (datalog step; always with --mock)  --autodetect (autodetect step; always with --mock)
+// Steps: initialize → ping → unknownMethod → convert (tools/fixtures/lego/hello.llsp3)
 // → analyzeImports (multi/main.py) → scan → connect → compileAndRun
 // (stdout until programState "finished") → slots (NotSupported unless HubOS) →
 // multiFile (tools/hw-tests/multi/main.py) → traceback (multi/fail.py: diagnostic
 // + programState "error" with absolute paths) → [--repl: repl (open, `1+1` → 2,
 // battery voltage, close) → stdin (tools/hw-tests/echo-input.py via stdin.write)]
+// → [plot: tools/hw-tests/plot.py (mock: literal plot lines) → plot notifications,
+// plot.export CSV + datalogFile] → [autodetect: autodetect + autodetect.createTemplate
+// into a temp folder; the detection program only reads port device ids]
 // → disconnect → shutdown → exit 0.
 // Prints PASS/FAIL per step and a summary; exit code 0 only if all passed.
 
 import { ChildProcess, spawn } from 'child_process';
 import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {
     ErrorCodes,
@@ -41,6 +46,8 @@ interface Args {
     verbose: boolean;
     repl: boolean;
     multi: boolean;
+    plot: boolean;
+    autodetect: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -53,6 +60,8 @@ function parseArgs(argv: string[]): Args {
         verbose: false,
         repl: false,
         multi: true,
+        plot: false,
+        autodetect: false,
     };
     for (let i = 0; i < argv.length; i++) {
         const v = argv[i];
@@ -60,6 +69,8 @@ function parseArgs(argv: string[]): Args {
         else if (v === '--verbose') a.verbose = true;
         else if (v === '--repl') a.repl = true;
         else if (v === '--no-multi') a.multi = false;
+        else if (v === '--plot') a.plot = true;
+        else if (v === '--autodetect') a.autodetect = true;
         else if (v === '--hub') a.hub = argv[++i];
         else if (v === '--file') a.file = path.resolve(argv[++i]);
         else if (v === '--bridge') a.bridge = path.resolve(argv[++i]);
@@ -280,13 +291,13 @@ async function main(): Promise<number> {
             expect(r.pong === true, 'no pong');
             return '';
         })) &&
-        (await step('notImplemented', async () => {
-            const err: RpcErrorObject = await client.request('autodetect').then(
+        (await step('unknownMethod', async () => {
+            const err: RpcErrorObject = await client.request('no.such.method').then(
                 () => ({ code: 0, message: 'resolved' }),
                 (e: RpcErrorObject) => e,
             );
-            expect(err.code === ErrorCodes.NotImplemented, `autodetect → ${err.code} ${err.message}`);
-            return `autodetect → ${err.code}`;
+            expect(err.code === ErrorCodes.MethodNotFound, `no.such.method → ${err.code} ${err.message}`);
+            return `no.such.method → ${err.code}`;
         })) &&
         // no hub needed: blocklypy + Graphviz WASM from the bundle
         (await step('convert', async () => {
@@ -541,6 +552,96 @@ async function main(): Promise<number> {
                     'echo of "Ruby" missing',
                 );
                 return 'input() got "Ruby"';
+            }));
+    }
+
+    if (args.plot || args.mock) {
+        ok =
+            ok &&
+            (await step('plot', async () => {
+                const file = path.join(ROOT, 'tools/hw-tests/plot.py');
+                // the mock hub cannot evaluate Python: it prints literal plot lines instead
+                const mockText =
+                    ['start voltage, sine, cosine', '8.3, 0, 1', '8.3, 0.5, 0.866', '8.29, 0.866, 0.5', 'end']
+                        .map((l) => `print("plot: ${l}")`)
+                        .join('\n') + '\n';
+                const since = Date.now();
+                const runTimeout = args.runTimeout * 1000;
+                await client.request(
+                    'compileAndRun',
+                    { file, documents: args.mock ? [{ path: file, text: mockText }] : [] },
+                    120000,
+                );
+                const header = await client.waitFor(
+                    (n) => n.method === 'plot' && n.params.kind === 'start' && n.params.columns.length > 1,
+                    runTimeout,
+                    since,
+                );
+                expect(header, 'no plot "start" notification with columns');
+                const cols = (header.params.columns as string[]).join(',');
+                expect(cols === 'timestamp,voltage,sine,cosine', `columns ${cols}`);
+                // export while the program runs: the CSV keeps growing until `plot: end`
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-e2e-plot-'));
+                let exported: Json = { path: null };
+                for (let i = 0; i < 50 && !exported.path; i++) {
+                    exported = await client.request('plot.export', { folder: dir });
+                    if (!exported.path) await sleep(100);
+                }
+                expect(exported.path, 'plot.export returned no path');
+                const end = await client.waitFor(
+                    (n) => n.method === 'programState' && ['finished', 'error'].includes(n.params.state),
+                    runTimeout,
+                    since,
+                );
+                expect(end?.params.state === 'finished', `programState ${JSON.stringify(end?.params)}`);
+                const closed = await client.waitFor(
+                    (n) => n.method === 'datalogFile' && n.params.path === exported.path && !n.params.streaming,
+                    5000,
+                    since,
+                );
+                const files = client.notifications.filter((n) => n.at >= since && n.method === 'datalogFile');
+                expect(files.length > 0, 'no datalogFile notification');
+                const data = client.notifications.filter(
+                    (n) => n.at >= since && n.method === 'plot' && n.params.kind === 'data',
+                );
+                const want = args.mock ? 3 : 30;
+                expect(data.length === want, `${data.length} plot data rows, want ${want}`);
+                const csv = fs.readFileSync(exported.path, 'utf8').trimEnd().split('\n');
+                expect(csv[0] === 'timestamp,voltage,sine,cosine', `CSV header ${csv[0]}`);
+                expect(csv.length - 1 === want, `CSV has ${csv.length - 1} rows, want ${want}`);
+                expect(csv.slice(1).every((l) => l.split(',').length === 4), 'CSV row with wrong column count');
+                log(`  csv| ${csv[1]} … ${csv[csv.length - 1]}`);
+                fs.rmSync(dir, { recursive: true, force: true });
+                return `${data.length} rows, CSV ${path.basename(exported.path)} (${closed ? 'closed' : 'still streaming'})`;
+            }));
+    }
+
+    if (args.autodetect || args.mock) {
+        ok =
+            ok &&
+            (await step('autodetect', async () => {
+                const since = Date.now();
+                const r = await client.request('autodetect', {}, 30000);
+                expect(r.hubType?.hubType, `no hub type detected: ${JSON.stringify(r)}`);
+                const devs = (r.devices as Json[]).map((d) => `${d.port}:${d.variable}`).join(' ') || 'none';
+                log(`  autodetect| ${r.hubType.label}: ${devs}; sizing ${r.sizing ? JSON.stringify(r.sizing) : 'none'}`);
+                const end = await client.waitFor(
+                    (n) => n.method === 'programState' && n.params.mode === 'repl' && n.params.state === 'finished',
+                    10000,
+                    since,
+                );
+                expect(end, 'detection REPL did not finish');
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-e2e-template-'));
+                const t = await client.request('autodetect.createTemplate', {
+                    targetDir: dir,
+                    ...(r.sizing ? { wheelDiameter: 62.4, axleTrack: 120 } : {}),
+                });
+                expect(t.path && fs.readFileSync(t.path, 'utf8') === t.code, 'template file not written');
+                expect(t.code.includes(`from pybricks.hubs import ${r.hubType.hubType}`), 'template hub import missing');
+                if (r.sizing) expect(/wheel_diameter=62\.4, axle_track=120\)/.test(t.code), 'DriveBase sizing missing');
+                for (const line of (t.code as string).split('\n').filter((l) => / = /.test(l))) log(`  template| ${line}`);
+                fs.rmSync(dir, { recursive: true, force: true });
+                return `${r.hubType.hubType}, ${r.devices.length} devices, template ${path.basename(t.path)}`;
             }));
     }
 

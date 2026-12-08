@@ -6,6 +6,13 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- Bridge: datalog and device autodetect for the IDE. `plot.get`/`plot.clear`
+  and `plot.export` (upstream *Open Data Log CSV*: writes
+  `datalog-<date>-<time>.csv` and keeps appending while the plot runs, announced
+  by a `datalogFile` notification); `autodetect` reports the hub type, the
+  devices on each port and the robot-sizing data for the Autodetect page, and
+  `autodetect.createTemplate` writes the Pybricks starter file. Adds a
+  motor-safe `tools/hw-tests/plot.py`.
 - LEGO project files (`.llsp3`, `.llsp`, `.lms`, `.lmsp`, `.ev3`, `.ev3m`, `.rbf`,
   `.proj`) open in a viewer tab with block preview, pseudocode, Python and call
   graph views (reloads when the file changes); *Convert to Python* writes the

@@ -194,8 +194,8 @@ describe('BridgeServer with the mock hub', () => {
         );
     });
 
-    it.each([Methods.Autodetect])('%s answers NotImplemented', async (method) => {
-        expect((await peer.request(method)).error?.code).toBe(ErrorCodes.NotImplemented);
+    it('every protocol method is implemented', () => {
+        expect(Object.values(Methods).filter((m) => !IMPLEMENTED_METHODS.includes(m))).toEqual([]);
     });
 
     it('compileAndRun and slots.* before connect are NotConnected', async () => {

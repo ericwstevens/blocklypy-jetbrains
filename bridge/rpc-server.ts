@@ -18,12 +18,16 @@ import { runOptions, runPhase1Async, runPhase2Async } from '../src/logic/run';
 import { hasState, onStateChange, StateProp } from '../src/logic/state';
 import { plotManager } from '../src/plot/plot';
 import { HUBOS_SPIKE_SLOTS } from '../src/spike';
+import { createTemplate, runAutodetect } from './autodetect';
 import { analyzeImports, convertLegoFile } from './convert';
+import { plotClear, plotExport, PlotExportParams, plotSnapshot } from './datalog';
 import { bridgeEvents, log } from './log';
 import { logDebug } from './overrides/debug-channel';
 import { RpcConnection, RpcError } from './rpc-connection';
 import {
     AnalyzeImportsParams,
+    AutodetectCreateTemplateParams,
+    AutodetectResult,
     CancelProgressParams,
     ClientMethods,
     ClientNotifications,
@@ -103,6 +107,11 @@ export const IMPLEMENTED_METHODS: string[] = [
     Methods.SettingsUpdate,
     Methods.Convert,
     Methods.AnalyzeImports,
+    Methods.Autodetect,
+    Methods.AutodetectCreateTemplate,
+    Methods.PlotGet,
+    Methods.PlotClear,
+    Methods.PlotExport,
 ];
 
 const DEVICE_FOUND_THROTTLE_MS = 2000;
@@ -498,6 +507,14 @@ export class BridgeServer {
         handle(Methods.StdinWrite, (p: InputWriteParams) => this.writeInput(p, false));
         handle(Methods.Convert, (p: ConvertParams) => convertLegoFile(p));
         handle(Methods.AnalyzeImports, (p: AnalyzeImportsParams) => analyzeImports(p, this.fsRead));
+        handle(Methods.Autodetect, () => this.autodetect());
+        handle(Methods.AutodetectCreateTemplate, (p: AutodetectCreateTemplateParams) => this.createTemplate(p));
+        handle(Methods.PlotGet, () => plotSnapshot());
+        handle(Methods.PlotClear, async () => {
+            await plotClear();
+            return {};
+        });
+        handle(Methods.PlotExport, (p: PlotExportParams) => this.plotExport(p));
         handle(Methods.SettingsUpdate, (p: SettingsUpdateParams) => {
             this.applySettings(p.settings);
             return {};
@@ -766,6 +783,44 @@ export class BridgeServer {
             throw new RpcError(ErrorCodes.RunError, errMessage(e));
         }
         return {};
+    }
+
+    // ------------------------------------------------------------ datalog and autodetect
+
+    private async plotExport(p: PlotExportParams | undefined) {
+        if (p?.path !== undefined && typeof p.path !== 'string')
+            throw new RpcError(ErrorCodes.InvalidParams, 'path must be a string');
+        if (p?.folder !== undefined && typeof p.folder !== 'string')
+            throw new RpcError(ErrorCodes.InvalidParams, 'folder must be a string');
+        try {
+            return await plotExport(p, (e) => this.notify(Notifications.DatalogFile, { ...e }));
+        } catch (e) {
+            throw new RpcError(ErrorCodes.InternalError, `cannot write datalog CSV: ${errMessage(e)}`);
+        }
+    }
+
+    /** Upstream detection program in the REPL (read-only: PUPDevice(port).info() per port). */
+    private async autodetect(): Promise<AutodetectResult> {
+        await this.layersReady();
+        const client = ConnectionManager.client;
+        if (client?.connected && (this.running || this.runBusy || this.replPending))
+            throw new RpcError(ErrorCodes.Busy, `a ${this.running ? this.runMode : 'program'} is running`);
+        this.runBusy = true;
+        try {
+            return await runAutodetect();
+        } finally {
+            this.runBusy = false;
+        }
+    }
+
+    private async createTemplate(p: AutodetectCreateTemplateParams | undefined) {
+        try {
+            return await createTemplate(p ?? {});
+        } catch (e) {
+            if (e instanceof TypeError) throw new RpcError(ErrorCodes.InvalidParams, e.message);
+            const code = (e as NodeJS.ErrnoException)?.code;
+            throw new RpcError(ErrorCodes.InternalError, `cannot write template${code ? ` (${code})` : ''}: ${errMessage(e)}`);
+        }
     }
 
     // ------------------------------------------------------------ HubOS slots

@@ -26,7 +26,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"workspaceRoots":["/proj"],"settings":{"blocklypy-vscode.autoconnect-last-device":false},"clientInfo":{"name":"PyCharm","version":"2026.3"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update","convert","analyzeImports"],"layers":["ble","usb"]}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update","convert","analyzeImports","autodetect","autodetect.createTemplate","plot.get","plot.clear","plot.export"],"layers":["ble","usb"]}}}
 ```
 
 ## 3. Error codes
@@ -38,7 +38,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | -32601 | MethodNotFound | Unknown method. |
 | -32602 | InvalidParams | Missing/invalid params; wrong `protocolVersion` (`data.protocolVersion` = bridge's). |
 | -32603 | InternalError | Unexpected exception (`message` = its text). |
-| -32001 | NotImplemented | Known method not implemented in this build (see `capabilities.methods`). |
+| -32001 | NotImplemented | Known method not implemented in this build (see `capabilities.methods`; none at the moment). |
 | -32002 | NotInitialized | Called before `initialize`. |
 | -32003 | Busy | Connection manager busy, or a `compileAndRun` is already running. |
 | -32004 | Cancelled | Pending request dropped because the connection closed. |
@@ -54,7 +54,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | -32030 | FileNotFound | Program / LEGO / entry file unreadable and no buffer (`documents`, `contentBase64`) given. |
 
 ```json
-← {"jsonrpc":"2.0","id":7,"error":{"code":-32001,"message":"autodetect is not implemented yet"}}
+← {"jsonrpc":"2.0","id":7,"error":{"code":-32011,"message":"no hub connected"}}
 ```
 
 ## 4. IDE → bridge requests
@@ -80,7 +80,11 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | `stdin.write` | `{text}` | `{}` once sent to the hub | ✓ |
 | `convert` | `{path, contentBase64?}` | `ConvertResult` (below) | ✓ |
 | `analyzeImports` | `{file, documents?: [{path, text}]}` | `{svg, dot: string\|null, modules: [{name, path}]}` (below) | ✓ |
-| `autodetect` | — | — | NotImplemented (Phase 5/6) |
+| `autodetect` | `{}` | `AutodetectResult` (below) | ✓ |
+| `autodetect.createTemplate` | `{hubType?, devices?, wheelDiameter?, axleTrack?, targetDir?, filename?}` | `{path: string\|null, code}` (below) | ✓ |
+| `plot.get` | `{}` | `{columns: string[], rows: (number\|null)[][]}` (below) | ✓ |
+| `plot.clear` | `{}` | `{}` | ✓ |
+| `plot.export` | `{folder?, path?}` | `{path: string\|null}` (below) | ✓ |
 
 `DeviceInfo` = `{deviceId, name, deviceType ("pybricks-ble", "hubos-usb", "mock", …), os ("pybricks"|"hubos"|"mock"), rssi: number|null, layer ("ble"|"usb"|"mock")}`. `deviceId` is stable per hub name and type (e.g. `"pybricks-ble:Ruby-v1"`) and is what the IDE should remember for auto-connect.
 
@@ -132,6 +136,39 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 ← {"jsonrpc":"2.0","id":15,"result":{"svg":"<?xml …?>\n<svg …>…</svg>\n","dot":"digraph { … }","modules":[{"name":"__main__","path":"/proj/main.py"},{"name":"helper","path":"/proj/helper.py"}]}}
 ```
 
+**Datalog (`plot` notifications, `plot.*`).** Upstream `plotManager` (`src/plot/plot.ts`) parses `plot:` lines of the program output (feature flag `plot-data-from-stdout`, on by default; if the IDE sends `blocklypy-vscode.feature-flags` it must include it) and HubOS device notifications. The IDE hosts the unchanged DatalogWebview and forwards 1:1:
+- `plot {kind:"start", columns, rows}` → post `{command:"setHeaders", cols: columns, rows}` (no `chartType` key: keeps the mode). Sent when a program starts (reset: `columns:["timestamp"]`, `rows:[]`), on `plot: start …`, when new columns appear, and on `plot.clear`. Upstream also focuses the Datalog view when `columns.length > 1`. `columns[0]` is always `"timestamp"` (seconds since the plot started); specs may carry `axis:`/`range:` suffixes the page parses.
+- `plot {kind:"data", row}` → post `{command:"addData", row}` (same length as the last `columns`).
+- **Missing values are `null`** (upstream `NaN`, which JSON cannot carry; e.g. a `plot: temperature: 23` line flushed without the other columns). The page turns rows into `Float64Array`s, where `null` becomes `0` but `NaN` a gap, so the host must map `null` → `NaN` in `rows`/`row` before posting.
+- `plot.get {}` → current `{columns, rows}` (≤ 10000 rows): what upstream posts when the view resolves and for *Toggle chart type* (`setHeaders` with `chartType: null`; the toggle is IDE-only).
+- `plot.clear {}` = upstream *Clear datalog* (`resetPlotParser`): sends the reset `plot start` and closes a streaming CSV.
+- `plot.export {folder?, path?}` = upstream *Open Data Log CSV*. No data → `{path: null}` (upstream "No plot data available."; nothing written). Otherwise writes `<folder>/datalog-YYYYMMDD-HHMMSS.csv` (local time; `folder` defaults to upstream's: first workspace root, else the OS temp dir; `path` overrides the whole name): header `timestamp,<columns>`, every row so far, `\n` line ends, empty cell for a missing value. If the plot is still running, each new row is appended until upstream closes the file (`plot: end`, the next program start, `plot.clear`, a new export). Upstream then opens the file in an editor: the IDE does that on `datalogFile`. Write failure → `InternalError`.
+- Notification `datalogFile {path, streaming, rows}`: after the export wrote the file (`streaming: true` while rows are still appended) and once more with `streaming: false` when appending stops (refresh the editor). `rows` = data rows in the file.
+- Upstream does **not** autosave without the command; neither does the bridge.
+
+```json
+← {"jsonrpc":"2.0","method":"plot","params":{"deviceId":"pybricks-ble:Ruby-v1","kind":"start","columns":["timestamp","voltage","sine","cosine"],"rows":[]}}
+← {"jsonrpc":"2.0","method":"plot","params":{"deviceId":"pybricks-ble:Ruby-v1","kind":"data","row":[0.105,8.29,0.407,null]}}
+→ {"jsonrpc":"2.0","id":16,"method":"plot.export","params":{"folder":"/proj"}}
+← {"jsonrpc":"2.0","method":"datalogFile","params":{"deviceId":"pybricks-ble:Ruby-v1","path":"/proj/datalog-20261208-171502.csv","streaming":true,"rows":12}}
+← {"jsonrpc":"2.0","id":16,"result":{"path":"/proj/datalog-20261208-171502.csv"}}
+← {"jsonrpc":"2.0","method":"datalogFile","params":{"deviceId":"pybricks-ble:Ruby-v1","path":"/proj/datalog-20261208-171502.csv","streaming":false,"rows":30}}
+```
+
+**Autodetect and Pybricks templates (`autodetect`, `autodetect.createTemplate`).** Upstream *New Pybricks file* / *Insert Pybricks template* (`template-creation.ts` `selectHubTemplate`) without its UI: the IDE shows the hub-type picker, the AutoDetectWebview and the folder chooser.
+- `autodetect {}` runs upstream `autodetectPybricksHub`: on a connected **Pybricks BLE** hub with a REPL it starts the REPL, pastes `asset/python-libs/hub-autodetect.py` and reads its `AUTODETECT [[port, id], …]` line (≤ 10 s). The script only constructs `PUPDevice(Port.X)` and reads `.info()['id']` per port: **no motor command, nothing moves**. The IDE sees `programState running`/`finished` with `mode:"repl"` and the REPL echo on `stdout`. Without a hub, or on HubOS / other hubs, nothing runs and the result is empty (upstream). A program or REPL already running → `Busy`; detection failures are silent (upstream): `devices: []`.
+  Result `AutodetectResult`: `{hubName: string|null, hubType: {hubType, label}|null, devices: Device[], sizing: Sizing|null, hubTypes: {hubType, label}[]}`.
+  `Device` = upstream `DeviceObjectType` `{port, variable, init, description, portType, isMotor?}` (e.g. `{"port":"A","variable":"motor_a","init":"Motor(Port.A)","description":"SPIKE Prime Medium Motor","portType":48,"isMotor":true}`), empty ports left out, no DriveBase yet.
+  `sizing` = exactly the AutoDetectWebview `initialize` payload minus `command`: `{hubType: label, wheelDiameter: 56, axleTrack: 104, wheelPorts: "AB", devices: [{port, description}]}`; non-null only when upstream would show the page (a hub type and 2+ motors; the pair is upstream's choice). `hubType: null` → the IDE asks (upstream quick pick over `hubTypes`, placeholder "Select the hub type for your Pybricks program").
+- `autodetect.createTemplate {hubType?, devices?, wheelDiameter?, axleTrack?, targetDir?, filename?}`: `wheelDiameter`/`axleTrack` = what the page submits (mm); leave both out when the user cancelled (upstream defaults 56/104). `hubType` (id, e.g. `"PrimeHub"`) and `devices` default to the last `autodetect` of this bridge process. Builds upstream's template (docstring header: file name, git author, date, project = first workspace root, `Hub: <name>, <label>` when a hub is connected; imports; one line per device; `DriveBase` + example comments when 2+ motors). `targetDir` (absolute) → writes `<targetDir>/<filename>` (default `main.py`; never overwrites: `main_2.py`, `main_3.py`, …) and returns its `path`; without `targetDir` only `code` (for *Insert template*), `path: null`. Unknown `hubType`, non-positive sizes, a relative `targetDir` or a `filename` with a path → `InvalidParams`; write failure → `InternalError`.
+
+```json
+→ {"jsonrpc":"2.0","id":17,"method":"autodetect","params":{}}
+← {"jsonrpc":"2.0","id":17,"result":{"hubName":"Ruby-v1","hubType":{"hubType":"PrimeHub","label":"SPIKE Prime Hub"},"devices":[{"port":"A","variable":"motor_a","init":"Motor(Port.A)","description":"SPIKE Prime Medium Motor","portType":48,"isMotor":true},…],"sizing":{"hubType":"SPIKE Prime Hub","wheelDiameter":56,"axleTrack":104,"wheelPorts":"AB","devices":[{"port":"A","description":"SPIKE Prime Medium Motor"},…]},"hubTypes":[{"hubType":"EssentialHub","label":"SPIKE Essential Hub"},…]}}
+→ {"jsonrpc":"2.0","id":18,"method":"autodetect.createTemplate","params":{"wheelDiameter":62.4,"axleTrack":120,"targetDir":"/proj"}}
+← {"jsonrpc":"2.0","id":18,"result":{"path":"/proj/main.py","code":"\"\"\"\nmain.py\n\nAuthor: …\nDate: 2026-12-08\n…robot = DriveBase(motor_a, motor_b, wheel_diameter=62.4, axle_track=120) # DriveBase based on detected motors\n…"}}
+```
+
 **`compileAndRun` and unsaved buffers.** The bridge never writes user files.
 - `documents` present (recommended): the IDE sends every unsaved `.py` buffer of the project (may be `[]`). They shadow disk content for the program and its imports. No `fs.read` is sent.
 - `documents` absent: for the program and every imported `.py` file it reads, the bridge asks `fs.read`; `text: null` means "read disk".
@@ -165,7 +202,8 @@ Every notification has `deviceId`: the connected (or affected) hub's id, or `nul
 | `stdout` | `text` | Program output, one or more lines incl. `\n`. |
 | `stderr` | `text` | Bridge-side errors for the run console (compile/upload failures). Hub tracebacks come on `stdout`. |
 | `programState` | `state: "compiling"\|"uploading"\|"running"\|"finished"\|"error", mode: "program"\|"repl", file?, line?, message?` | Run pipeline; `mode: "repl"` for the REPL (§4). When the program stops (running → not running) exactly one of: `finished` (ended normally or stopped) or `error` with `{file, line, message}` of the traceback (§6.1). `error` also ends a failed compile/upload (`file` = program, `message`). |
-| `plot` | `kind: "start", columns: string[], rows: number[][]` \| `kind: "data", row: number[]` | Upstream plot manager (datalog). |
+| `plot` | `kind: "start", columns: string[], rows: (number\|null)[][]` \| `kind: "data", row: (number\|null)[]` | Upstream plot manager (datalog); `null` = missing value (§4 Datalog). |
+| `datalogFile` | `path, streaming: boolean, rows` | `plot.export` wrote a CSV (`streaming: true`), and when appending to it stopped (`false`). |
 | `log` | `message, file?, line?` | Upstream debug channel (the "BlocklyPy" console). `"\u001bc"` = clear. |
 | `diagnostic` | `diagnostic: {file, line, message} \| null` | Python error: hub traceback (§6.1) or import-parse error while compiling. `file` absolute, `line` 1-based. `null` clears all (sent when a compile starts and on disconnect). |
 | `status` | `show?, text?, tooltip?` or `message` | Status-bar item / transient status message. |
@@ -221,5 +259,5 @@ The bridge waits without a timeout for UI requests (the user may take time). If 
 ## 8. Testing
 
 - `npm run test:bridge`: Jest, in-memory streams + mock hub (`bridge/test/rpc-server.test.ts`).
-- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback), and with `--repl` the REPL (`1+1`, battery voltage) and stdin (`tools/hw-tests/echo-input.py`) steps. REPL/stdin Jest tests: `bridge/test/rpc-repl.test.ts` (the mock REPL evaluates arithmetic, `print(…)` and `….battery.voltage()`; a mock program that calls `input("…")` prints the prompt and `[mock hub] input: <line>`). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). `convert`/`analyzeImports`: `bridge/test/rpc-convert.test.ts` (real blocklypy + Graphviz) with the synthetic LEGO fixtures `tools/fixtures/lego/hello.llsp3` and `hello.ev3` (regenerate with `node tools/fixtures/lego/make-fixtures.js`); the e2e runs both methods against the bundle too. The mock hub turns `raise X("…")` in a compiled user module into a traceback.
-- Hardware (macOS): `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name> [--repl]`.
+- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback), and with `--repl` the REPL (`1+1`, battery voltage) and stdin (`tools/hw-tests/echo-input.py`) steps. REPL/stdin Jest tests: `bridge/test/rpc-repl.test.ts` (the mock REPL evaluates arithmetic, `print(…)` and `….battery.voltage()`; a mock program that calls `input("…")` prints the prompt and `[mock hub] input: <line>`). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). Datalog + autodetect: `bridge/test/rpc-datalog.test.ts` (the mock prints the literal `print("plot: …")` lines of the main module; its REPL answers `hub-autodetect.py` with motors on A/B, colour sensor D, ultrasonic F; the template is checked against upstream `selectHubTemplate`); the mock e2e always runs the `plot` and `autodetect` steps. `convert`/`analyzeImports`: `bridge/test/rpc-convert.test.ts` (real blocklypy + Graphviz) with the synthetic LEGO fixtures `tools/fixtures/lego/hello.llsp3` and `hello.ev3` (regenerate with `node tools/fixtures/lego/make-fixtures.js`); the e2e runs both methods against the bundle too. The mock hub turns `raise X("…")` in a compiled user module into a traceback.
+- Hardware (macOS): `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name> [--repl] [--plot] [--autodetect]` (`--plot` runs `tools/hw-tests/plot.py`: 30 rows of battery voltage/sine/cosine, 100 ms apart, motor-safe).
