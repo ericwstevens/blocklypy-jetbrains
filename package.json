@@ -804,6 +804,7 @@
     "changelog:commit-if-only": "node tools/commit-changelog-if-only.js",
     "prepublishOnly": "npm run changelog:release && npm run changelog:check && npm run changelog:commit-if-only",
     "compile": "webpack",
+    "build:bridge": "webpack --config webpack.bridge.js",
     "compile-dev": "rm -rf dist && NODE_ENV=development webpack",
     "watch": "NODE_ENV=development webpack --watch --config-node-env development --devtool source-map",
     "watch-dev": "NODE_ENV=development webpack --watch --config-node-env development --devtool source-map",

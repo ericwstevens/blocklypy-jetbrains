@@ -4,6 +4,20 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ## [Unreleased]
 
+### JetBrains port
+
+- Add Node bridge build (`dist/bridge.js`) with a vscode API shim and a
+  hardware selftest CLI (`--selftest scan|run`).
+- Bridge selftest prints a `hub-info` line (hub type, firmware) and no longer
+  crashes at program end or warns about Pybricks telemetry events.
+- Add the IntelliJ Platform plugin scaffold (`jetbrains/`, PyCharm 2026.3,
+  JDK 21 toolchain) with an empty `LEGO Hub` tool window.
+- Add `tools/hw-tests/ble-host.sh`, which runs Node inside a small app bundle
+  that declares Bluetooth usage, so macOS lets terminal-launched hardware tests
+  use Bluetooth; plus a BLE scan spike and a motor-safe `hello.py`.
+- Add `docs/vscode-api-inventory.md`, mapping every `vscode.*` call the bridge
+  pulls in to shim, IDE RPC or drop.
+
 ### Changed
 
 - Prepare next release notes.

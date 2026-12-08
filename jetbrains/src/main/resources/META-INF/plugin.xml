@@ -1,0 +1,31 @@
+<idea-plugin>
+    <!-- Working ID and name; the final name is decided in Phase 7. -->
+    <id>dev.jbport.robothub</id>
+    <name>Robot Hub (working title)</name>
+    <vendor url="https://github.com/ericwstevens/blocklypy-jetbrains">blocklypy-jetbrains contributors</vendor>
+    <description><![CDATA[
+    Work-in-progress JetBrains port of BlocklyPy Commander (afarago/blocklypy-vscode, MIT):
+    connect to LEGO&reg; hubs running Pybricks or HubOS, run Python programs and convert LEGO robotics files.
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.python</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="LEGO Hub" anchor="right" icon="/icons/hub.svg"
+                    factoryClass="dev.jbport.robothub.toolwindow.HubToolWindowFactory"/>
+        <notificationGroup id="Robot Hub" displayType="BALLOON"/>
+    </extensions>
+
+    <applicationListeners>
+        <listener class="dev.jbport.robothub.spike.BleSpikeStartupListener"
+                  topic="com.intellij.ide.AppLifecycleListener"/>
+    </applicationListeners>
+
+    <actions>
+        <action id="dev.jbport.robothub.RunBleSpike" class="dev.jbport.robothub.spike.RunBleSpikeAction"
+                text="Run BLE Scan Spike" description="Spawn Node and scan for LEGO hubs over Bluetooth (Phase 0 spike)">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+        </action>
+    </actions>
+</idea-plugin>

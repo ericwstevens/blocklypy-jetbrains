@@ -92,13 +92,23 @@ Each phase lists a **done when** check, its **sub-agents** (see §5) and whether
 
 Prove the riskiest assumptions before building anything on top of them.
 
-- [ ] **BLE permission spike (highest risk).** On macOS a Bluetooth app needs a TCC grant, and a Node child of PyCharm is attributed to PyCharm. Confirm that a Node process spawned from a sandbox PyCharm (`runIde`) can scan for and see the robot. If it can't, fall back to launching the bridge as a separate helper app with its own `Info.plist` (`NSBluetoothAlwaysUsageDescription`).
-- [ ] Scaffold `jetbrains/` with the IntelliJ Platform Gradle Plugin 2.x, targeting PyCharm 2026.3 (`pythonCommunity` / `com.intellij.modules.python` dependency). `./gradlew runIde` opens a sandbox with an empty `LEGO Hub` tool window.
-- [ ] Write `vscode-shim.ts` with just enough surface for `src/communication/**` to compile. `webpack.bridge.js` produces `dist/bridge.js`.
-- [ ] Write `bridge/selftest.ts`: `node dist/bridge.js --selftest scan` lists hubs; `--selftest run file.py` uploads, runs and prints output. This becomes the hardware smoke test the agents use throughout.
-- [ ] Inventory every `vscode.*` call in the files the bridge pulls in, and mark each one shim / RPC-to-IDE / drop (`docs/vscode-api-inventory.md`).
+- [x] **BLE permission spike (highest risk).** On macOS a Bluetooth app needs a TCC grant, and a Node child of PyCharm is attributed to PyCharm. Confirm that a Node process spawned from a sandbox PyCharm (`runIde`) can scan for and see the robot. If it can't, fall back to launching the bridge as a separate helper app with its own `Info.plist` (`NSBluetoothAlwaysUsageDescription`).
+- [x] Scaffold `jetbrains/` with the IntelliJ Platform Gradle Plugin 2.x, targeting PyCharm 2026.3 (`pythonCommunity` / `com.intellij.modules.python` dependency). `./gradlew runIde` opens a sandbox with an empty `LEGO Hub` tool window.
+- [x] Write `vscode-shim.ts` with just enough surface for `src/communication/**` to compile. `webpack.bridge.js` produces `dist/bridge.js`.
+- [x] Write `bridge/selftest.ts`: `node dist/bridge.js --selftest scan` lists hubs; `--selftest run file.py` uploads, runs and prints output. This becomes the hardware smoke test the agents use throughout.
+- [x] Inventory every `vscode.*` call in the files the bridge pulls in, and mark each one shim / RPC-to-IDE / drop (`docs/vscode-api-inventory.md`).
 
 **Done when:** the selftest finds the robot from a terminal **and** from a process spawned by the sandbox IDE.
+
+**Phase 0 findings (2026-12-08):**
+
+- macOS TCC attributes Bluetooth use to the *responsible* app, not to `node`. A Node process started from a shell inside an app whose `Info.plist` lacks `NSBluetoothAlwaysUsageDescription` (Claude Code's `claude.app`) is killed with SIGABRT (`namespace TCC`, "PRIVACY_VIOLATION"). So Bluetooth from a bare terminal depends on the terminal app.
+- `PyCharm.app` declares `NSBluetoothAlwaysUsageDescription`. A Node child of PyCharm 2026.3 launched through LaunchServices (`open -a PyCharm`) got Bluetooth (`poweredOn`) after the one-time "PyCharm would like to use Bluetooth" approval. **No helper app is needed for the plugin.**
+- `./gradlew runIde` starts the IDE as a child of Gradle, so the responsible app is whatever launched Gradle (a terminal or Claude Code), not PyCharm. BLE inside `runIde` therefore only works if *that* app has the Bluetooth key. To test BLE in a sandbox IDE, launch the real app with a sandbox profile instead: `open -n -a PyCharm --env PYCHARM_PROPERTIES=<sandbox idea.properties>` with `idea.plugins.path` pointing at the built plugin.
+- For agents and terminal tests, `tools/hw-tests/ble-host.sh <script.js> [args]` wraps Node in a tiny app bundle (`build/ble-host/BlocklyPyBleHost.app`) that declares the key and is launched with `open`. It needed one approval, and the selftest found the hub through it.
+- The bridge loads noble through `src/utils/prebuild-resolver.ts`. A plain `node-gyp-build(repoRoot)` picks the wrong `.node` file on macOS, because `prebuilds/darwin-x64+arm64` holds both noble's and usb's binaries.
+- The bridge selftest (`dist/bridge.js --selftest scan`) found Ruby-v1 both through the BLE host wrapper and as a Node child of a sandbox PyCharm 2026.3 (launched with `open`). `--selftest run tools/hw-tests/hello.py` uploads and runs on the hub with exit code 0.
+- The hub streams Pybricks event type 3 (`WRITE_TELEMETRY`, not yet in upstream's enum). The bridge drops it quietly.
 **Sub-agents:** `Explore` (API inventory), `bridge-dev` (shim + selftest), `intellij-plugin-dev` (scaffold), `hub-tester` (BLE spike).
 **Robot:** yes.
 
@@ -199,8 +209,8 @@ Run the full checklist on the robot from an installed build, not `runIde`:
 
 ## 4. Testing with the robot
 
-- **Robot under test:** _fill in after Phase 0 scan: hub type, firmware (Pybricks x.y / HubOS v3), name, BLE address._
-- Agents test hardware through the bridge selftest in Bash (`node dist/bridge.js --selftest …`), not through the IDE UI. The person running the IDE does the visual checks.
+- **Robot under test:** LEGO SPIKE Prime Hub "Ruby-v1", Pybricks firmware 4.1.3 (Pybricks profile 1.7.0), BLE (USB not enumerated on this Mac). macOS hides BLE MAC addresses; the noble peripheral id is `9b0764099dd8c53631f792e6f1e6a7c5`. Battery around 8.36 V.
+- Agents test hardware through the bridge selftest in Bash, wrapped for Bluetooth: `tools/hw-tests/ble-host.sh dist/bridge.js --selftest scan|run …` (plain `node` is killed by macOS TCC, see the Phase 0 findings). They don't test through the IDE UI. The person running the IDE does the visual checks.
 - **Only one Bluetooth connection at a time:** a hub accepts a single connection. Quit VS Code's BlocklyPy, close Pybricks Code tabs, and allow only one `hub-tester` agent at a time.
 - Hubs power off on their own after a while without a connection. Keep the robot on USB power and confirm it's on before a test session. The selftest should print a clear "hub not found — is it on?" message.
 - Keep test programs **motor-safe**: no driving by default. Use `tools/hw-tests/`, with light/sound/print-only programs plus one opt-in motor test.

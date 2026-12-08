@@ -1,0 +1,44 @@
+// JetBrains port: bridge logging and the event hub that Phase 1 maps to RPC.
+//
+// stdout is reserved for the RPC channel (and selftest output), so everything
+// here writes to stderr.
+
+import { EventEmitter } from 'events';
+import { format } from 'util';
+
+export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
+
+const verbose = !!process.env.BLOCKLYPY_BRIDGE_DEBUG;
+
+export function log(level: LogLevel, ...args: unknown[]) {
+    if (level === 'debug' && !verbose) return;
+    process.stderr.write(`[bridge:${level}] ${format(...args)}\n`);
+}
+
+/**
+ * Bridge-side events raised by the overrides/shim in place of VS Code UI.
+ * Phase 1 turns these into JSON-RPC notifications to the IDE.
+ *
+ * - 'log'        (message: string, filepath?: string, line?: number)      debug channel
+ * - 'hubOutput'  (text: string, isError: boolean)                         program stdout
+ * - 'diagnostic' ({ filename, line, message } | undefined to clear)       python errors
+ * - 'status'     ({ show, text?, tooltip? } | { message })               status bar
+ * - 'refresh'    ()                                                       tree refresh
+ * - 'message'    ({ level, message })                                     notifications
+ */
+export const bridgeEvents = new EventEmitter();
+bridgeEvents.setMaxListeners(50);
+
+/** Route console.* to stderr so upstream console.log/debug never hit stdout. */
+export function redirectConsoleToStderr() {
+    console.log = (...a: unknown[]) => log('info', ...a);
+    console.info = (...a: unknown[]) => log('info', ...a);
+    console.debug = (...a: unknown[]) => log('debug', ...a);
+    console.warn = (...a: unknown[]) => log('warn', ...a);
+    console.error = (...a: unknown[]) => log('error', ...a);
+}
+
+/** The one place allowed to write to stdout. */
+export function writeStdout(text: string) {
+    process.stdout.write(text);
+}
