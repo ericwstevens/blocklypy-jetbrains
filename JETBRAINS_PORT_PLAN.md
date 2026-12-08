@@ -1,0 +1,258 @@
+# JetBrains Port Plan
+
+Plan for porting **BlocklyPy Commander** (upstream: [afarago/blocklypy-vscode](https://github.com/afarago/blocklypy-vscode), v0.8.4, MIT) to the IntelliJ Platform, targeting **PyCharm 2026.x** first. IntelliJ IDEA with the Python plugin should work as well.
+
+- **Fork:** `ericwstevens/blocklypy-jetbrains`, branch `master`
+- **First pass scope:** every feature except the debugger (see [Scope](#scope))
+- **Estimated effort:** 2–3 weeks of calendar time. Agents write most of the code, and a person does UI checks on real hardware.
+
+---
+
+## 1. Architecture
+
+A JetBrains plugin runs on the JVM, but the extension's value is in Node code: Bluetooth (`@stoprocent/noble`), USB (`serialport`, `usb`), the Pybricks and HubOS protocols, `mpy-cross` (WASM) and `blocklypy` conversion. Rewriting all of that in Kotlin would be expensive, and the result would drift from upstream. Instead the port reuses the TypeScript code in a **Node sidecar process**:
+
+```
+┌───────────────────────── PyCharm (JVM) ─────────────────────────┐
+│  Kotlin plugin  (jetbrains/)                                    │
+│   • Actions, tool window, status bar, settings, run configs     │
+│   • JCEF panels hosting the existing webview bundles            │
+│   • BridgeClient: spawns + supervises the sidecar               │
+└──────────────┬──────────────────────────────────────────────────┘
+               │ JSON-RPC 2.0 over stdio (newline-delimited)
+┌──────────────▼──────────────────────────────────────────────────┐
+│  Node bridge  (bridge/ → dist/bridge.js)                        │
+│   • Upstream src/ compiled with `vscode` aliased to a shim      │
+│   • ConnectionManager, BLE/USB layers, Pybricks/HubOS clients   │
+│   • compile (mpy-cross), blocklypy convert, plot parsing        │
+└──────────────┬──────────────────────────────────────────────────┘
+               │ BLE (noble) / USB (serialport, usb)
+          LEGO hub (Pybricks or HubOS v3)
+```
+
+### Key decisions
+
+1. **Keep upstream `src/` almost untouched.** The webpack bridge build aliases `import * as vscode from 'vscode'` to `bridge/vscode-shim.ts`. 49 files import `vscode`. The core ones (`communication/`, `logic/`, `blocklypy/`, `plot/`) mostly use `EventEmitter`, `Disposable`, `Uri`, `workspace.fs` and `window.withProgress`, which are easy to shim. Where the shim would need UI (`showQuickPick`, `withProgress`, `showErrorMessage`), it sends an RPC *request to the IDE* and the Kotlin side answers it. This keeps `git merge upstream/master` cheap.
+2. **Files outside `src/` that are UI-only don't go into the bridge.** `extension/`, `commands/`, `views/*Provider.ts`, `notebook/` and `debug-tunnel/` are rewritten natively in Kotlin. Commands that are mostly logic (compile-and-run, slots) are exposed as bridge RPC methods instead.
+3. **Reuse the webviews in JCEF.** The webview bundles (`BlocklypyWebview`, `PythonPreviewWebview`, `DatalogWebview`, `AutoDetectWebview`) talk to their host through `acquireVsCodeApi().postMessage`. A ~50-line JS shim injected into JCEF implements `acquireVsCodeApi` over `JBCefJSQuery`, so the bundles load unchanged.
+4. **Node runtime:** for the first pass, use the user's Node ≥ 22, auto-detected with a path setting to override it. Bundling a Node binary per platform is a Phase 7 decision.
+5. **Native modules:** ship the existing `prebuilds/` (noble, usb, serialport) inside the plugin's resources and point the existing `prebuild-resolver.ts` at them.
+
+### Repository layout
+
+```
+src/                  upstream TypeScript (minimal edits; tag any edit with // JB-PORT)
+bridge/               NEW: main.ts (RPC server), vscode-shim.ts, rpc-protocol.ts, selftest.ts
+webview-shim/         NEW: acquireVsCodeApi → JBCefJSQuery shim
+webpack.bridge.js     NEW: builds dist/bridge.js with the vscode alias
+jetbrains/            NEW: Gradle project (IntelliJ Platform Gradle Plugin 2.x, Kotlin, JDK 21)
+  src/main/kotlin/…   plugin code
+  src/main/resources/ plugin.xml, icons, bridge bundle + prebuilds + webviews (copied by Gradle task)
+docs/rpc-protocol.md  NEW: method/notification reference (source of truth for both sides)
+```
+
+The upstream `AGENTS.md` asks for a `CHANGELOG.md` `[Unreleased]` entry with every code change. Keep doing that, under a `JetBrains port` heading.
+
+---
+
+## 2. Scope
+
+### In the first pass
+
+| Feature (VS Code) | JetBrains equivalent |
+|---|---|
+| Connect / disconnect / auto-connect via BLE and USB, scan timeout, idle disconnect | `LEGO Hub` tool window: device list (Tree) + connect actions; status-bar widget showing connection state |
+| Compile and Run (F5), Start / Stop program | Custom **Run Configuration type "LEGO Hub"**, so the green Run button and ⌃R just work, plus a Stop action wired to the hub |
+| `# LEGO autostart` / `# LEGO slot:N autostart` on save | `FileDocumentManagerListener` → bridge `compileAndRun` |
+| HubOS v3 slot management (move, clear, clear all) | Tool window context actions |
+| Program output, Python traceback parsing | Run console with a `Filter` that turns tracebacks into clickable file:line links |
+| Python REPL on the hub | Console tab in the tool window with an input line |
+| LEGO file custom editors (`.llsp3`, `.llsp`, `.lms`, `.lmsp`, `.ev3`, `.ev3m`, `.rbf`, `.proj`): Preview, Pseudocode, Python, Dependency Graph | `FileType`s + `FileEditorProvider` hosting `BlocklypyWebview` in JCEF; "Convert to Python" action |
+| Python Preview / dependency graph | JCEF editor tab (`PythonPreviewWebview`) |
+| Datalog: `plot:` lines → live chart, CSV autosave | JCEF tool-window tab (`DatalogWebview`) |
+| Hub autodetect panel + template creation | JCEF dialog/tab (`AutoDetectWebview`) + `template-creation.ts` via bridge |
+| Templates and snippets (SPIKE Prime/Essential, Robot Inventor, City, Technic) | File Templates + Live Templates converted from `snippets/` |
+| `pybricks` pip install / upgrade helper | Action using the project's Python SDK (`PythonSdkUtil` / `PyPackageManager`) |
+| Settings | `Configurable` + `PersistentStateComponent`; settings keys mirror `package.json` `contributes.configuration` |
+| Help portal, notifications, user hooks | Actions, `NotificationGroup`, bridge pass-through |
+
+### Deferred (second pass or later)
+
+- **Debugger** (`debug-tunnel/`, `pybricks-tunnel` debug type) → XDebugger port
+- **MicroPython notebook kernel** (`notebook/`): JetBrains Jupyter support is PyCharm Pro only and doesn't take third-party kernels in the same way, so this needs its own investigation
+- **URI handler** (`vscode://` links), firmware update messages, marketplace auto-update
+
+---
+
+## 3. Phases
+
+Each phase lists a **done when** check, its **sub-agents** (see §5) and whether it needs the robot. Phases 2–6 can overlap once Phase 1's RPC protocol is fixed.
+
+### Phase 0: Spikes and scaffolding (1–2 days)
+
+Prove the riskiest assumptions before building anything on top of them.
+
+- [ ] **BLE permission spike (highest risk).** On macOS a Bluetooth app needs a TCC grant, and a Node child of PyCharm is attributed to PyCharm. Confirm that a Node process spawned from a sandbox PyCharm (`runIde`) can scan for and see the robot. If it can't, fall back to launching the bridge as a separate helper app with its own `Info.plist` (`NSBluetoothAlwaysUsageDescription`).
+- [ ] Scaffold `jetbrains/` with the IntelliJ Platform Gradle Plugin 2.x, targeting PyCharm 2026.3 (`pythonCommunity` / `com.intellij.modules.python` dependency). `./gradlew runIde` opens a sandbox with an empty `LEGO Hub` tool window.
+- [ ] Write `vscode-shim.ts` with just enough surface for `src/communication/**` to compile. `webpack.bridge.js` produces `dist/bridge.js`.
+- [ ] Write `bridge/selftest.ts`: `node dist/bridge.js --selftest scan` lists hubs; `--selftest run file.py` uploads, runs and prints output. This becomes the hardware smoke test the agents use throughout.
+- [ ] Inventory every `vscode.*` call in the files the bridge pulls in, and mark each one shim / RPC-to-IDE / drop (`docs/vscode-api-inventory.md`).
+
+**Done when:** the selftest finds the robot from a terminal **and** from a process spawned by the sandbox IDE.
+**Sub-agents:** `Explore` (API inventory), `bridge-dev` (shim + selftest), `intellij-plugin-dev` (scaffold), `hub-tester` (BLE spike).
+**Robot:** yes.
+
+### Phase 1: Bridge and RPC protocol (2–3 days)
+
+- [ ] Define `docs/rpc-protocol.md` and `bridge/rpc-protocol.ts`. IDE→bridge methods: `scan`, `connect`, `disconnect`, `compileAndRun`, `start`, `stop`, `slots.list/move/clear`, `repl.open/write/close`, `convert`, `analyzeImports`, `autodetect`, `settings.update`. Bridge→IDE notifications: `deviceFound`, `connectionState`, `stdout`, `stderr`, `programState`, `plot`, `log`. Bridge→IDE requests: `ui.quickPick`, `ui.progress`, `ui.message`, `fs.read` (to get unsaved editor contents).
+- [ ] Encode binary payloads as base64. Correlate requests by `id`. Every notification carries a `deviceId`.
+- [ ] Handle supervision: the bridge exits when stdin closes; the IDE restarts it on crash and logs stderr to `idea.log`.
+- [ ] Add Jest tests for the shim and the RPC server, run with the existing `jest` setup and a mocked layer (`mock-layer.ts` / `mock-client.ts` already exist).
+
+**Done when:** a scripted RPC session (`bridge/test/rpc.e2e.ts`) connects, runs a program and receives its stdout, both against the mock client and on the robot.
+**Sub-agents:** `Plan` (protocol design review), `bridge-dev`, `hub-tester`.
+**Robot:** yes, for the e2e test.
+
+### Phase 2: Connection UI (2 days)
+
+- [ ] `BridgeService` (project-level service): spawn, JSON-RPC client (Kotlin coroutines + `kotlinx.serialization`), reconnect.
+- [ ] `LEGO Hub` tool window: devices tree, connect/disconnect actions, auto-connect to the last device, scan timeout and idle-disconnect settings.
+- [ ] Status-bar widget (`StatusBarWidgetFactory`) showing the hub name, battery and state.
+- [ ] Settings page (`Tools ▸ LEGO Hub`).
+
+**Done when:** in the sandbox IDE you can scan, connect to and disconnect from the robot from the tool window, and the status bar follows along.
+**Sub-agents:** `intellij-plugin-dev`, `hub-tester` + the person for the visual check.
+**Robot:** yes.
+
+### Phase 3: Run, stop, slots, autostart (2 days)
+
+- [ ] `LegoHubRunConfigurationType` + `ProgramRunner`: compile (bridge `compileAndRun`, which uses `mpy-cross` and `python-module-collector`), stream output to the run console, stop on the ■ button.
+- [ ] A "Run current file on hub" action for F5-style use without creating a run config.
+- [ ] Autostart-on-save header handling.
+- [ ] HubOS slot actions (move, clear, clear all) and slot selection in the run config.
+- [ ] Traceback `Filter` → clickable links (reuse `stdout-python-error-helper.ts` parsing through the bridge, or port its regex).
+
+**Done when:** a multi-file Pybricks project runs on the robot from the Run button, `print()` output shows up, an exception links to the right line, and Stop halts the motors.
+**Sub-agents:** `intellij-plugin-dev`, `bridge-dev` (any compile-path shim gaps), `hub-tester`.
+**Robot:** yes.
+
+### Phase 4: REPL and console polish (1–2 days)
+
+- [ ] A REPL console tab (`ConsoleViewImpl` + input field) connected to `repl.*`.
+- [ ] stdin forwarding for running programs (`stdin-helper.ts`).
+
+**Done when:** you can type `1+1` and `hub.battery.voltage()` in the REPL and get answers back from the robot.
+**Sub-agents:** `intellij-plugin-dev`, `hub-tester`.
+**Robot:** yes.
+
+### Phase 5: JCEF views (3–4 days)
+
+- [ ] `webview-shim/`: `acquireVsCodeApi()` → `JBCefJSQuery`, plus `getState`/`setState`. Serve bundles from plugin resources with `JBCefApp` + a custom scheme handler (no `file://`).
+- [ ] Theme bridge: map the JetBrains Look-and-Feel to the `--vscode-*` CSS variables the webviews already use, for light and dark.
+- [ ] **LEGO file editor:** FileTypes for the 8 extensions, a `FileEditorProvider` hosting `BlocklypyWebview`, plus a "Convert to Python" action (bridge `convert` → new `.py` file).
+- [ ] **Python Preview:** a dependency-graph editor tab (Graphviz WASM runs in JCEF).
+- [ ] **Datalog:** a tool-window tab; `plot` notifications from the bridge go to the webview; CSV autosave.
+- [ ] **Autodetect:** a panel plus template creation.
+
+**Done when:** sample `.llsp3` and `.ev3` files (put fixtures in `jetbrains/src/test/testData/`) open with all four views; a program that prints `plot:` lines draws a live chart; both IDE themes look right.
+**Sub-agents:** `webview-port` (shim + theming), `intellij-plugin-dev` (editor providers), `hub-tester` (datalog on the robot).
+**Robot:** only for datalog and autodetect.
+
+### Phase 6: Templates, snippets, pip, help (1–2 days)
+
+- [ ] Convert `snippets/*.json` to Live Templates XML with a small script in `tools/`, so the conversion can be re-run when upstream changes.
+- [ ] File templates for each hub type (from `pybricks/autodetect/template-creation.ts` and `asset/`).
+- [ ] Pip helper: detect the `pybricks` package in the project SDK, then install or upgrade it.
+- [ ] Help-portal action, notifications, user hooks.
+
+**Done when:** "New ▸ Pybricks file ▸ SPIKE Prime" creates a runnable file, the snippets expand, and the pip helper installs `pybricks` into a fresh venv.
+**Sub-agents:** `general-purpose` (conversion script), `intellij-plugin-dev`.
+**Robot:** no.
+
+### Phase 7: Packaging, CI, release prep (1–2 days)
+
+- [ ] Gradle `buildPlugin` bundles `dist/bridge.js`, the webviews and `prebuilds/` for macOS (arm64 + x64), Windows and Linux.
+- [ ] Node runtime: decide between "require Node 22" and bundling Node per platform. Measure the plugin size for both.
+- [ ] GitHub Actions: `npm ci && npm test && npm run build:bridge && ./gradlew test buildPlugin verifyPlugin`.
+- [ ] `THIRD_PARTY_NOTICES.md` (run `npx license-checker --production` and check Graphviz WASM and `blocklypy` in particular), keep upstream `LICENSE`, and credit upstream in the README.
+- [ ] Choose the name (*BlocklyPy for JetBrains* if the upstream author agrees, otherwise *Penguin Pilot*) and the plugin ID. Keep "LEGO"/"Pybricks" out of the start of the name.
+- [ ] Contact the upstream author before publishing.
+
+**Done when:** the `.zip` from CI installs into a clean PyCharm 2026.3 on macOS and passes the Phase 8 checklist.
+**Sub-agents:** `general-purpose` (CI, notices), `web-fetch` (Marketplace rules, plugin-verifier docs).
+**Robot:** yes, for the final install check.
+
+### Phase 8: Hardware acceptance pass (½ day)
+
+Run the full checklist on the robot from an installed build, not `runIde`:
+
+- [ ] Scan → connect (BLE), and connect over USB if the hub supports it
+- [ ] Run a multi-file project; output and traceback links work; Stop works
+- [ ] Autostart on save
+- [ ] REPL round trip
+- [ ] Datalog chart and CSV
+- [ ] Open, preview and convert a LEGO file
+- [ ] HubOS slots (only if a HubOS hub is available)
+- [ ] Disconnect and reconnect, then close the IDE and confirm the bridge process exits
+
+---
+
+## 4. Testing with the robot
+
+- **Robot under test:** _fill in after Phase 0 scan: hub type, firmware (Pybricks x.y / HubOS v3), name, BLE address._
+- Agents test hardware through the bridge selftest in Bash (`node dist/bridge.js --selftest …`), not through the IDE UI. The person running the IDE does the visual checks.
+- **Only one Bluetooth connection at a time:** a hub accepts a single connection. Quit VS Code's BlocklyPy, close Pybricks Code tabs, and allow only one `hub-tester` agent at a time.
+- Hubs power off on their own after a while without a connection. Keep the robot on USB power and confirm it's on before a test session. The selftest should print a clear "hub not found — is it on?" message.
+- Keep test programs **motor-safe**: no driving by default. Use `tools/hw-tests/`, with light/sound/print-only programs plus one opt-in motor test.
+- On macOS, the first BLE scan from a new host process triggers a Bluetooth permission prompt. The person has to approve it, because agents can't.
+
+---
+
+## 5. Suggested sub-agents
+
+### Built-in agent types
+
+| Agent | Use it for |
+|---|---|
+| `Explore` | Read-only sweeps: the `vscode.*` API inventory, finding every call site of a client method, mapping which webview messages each provider handles |
+| `Plan` | Reviewing the RPC protocol and the run-configuration design before code is written (Phases 1 and 3) |
+| `general-purpose` | Self-contained jobs: the snippet → Live Template converter, CI workflow, third-party notices |
+| `web-fetch` | Reading IntelliJ Platform SDK docs, JCEF docs, Marketplace rules and noble/macOS TCC notes |
+
+### Custom agents to add in `.claude/agents/`
+
+| Agent | Role | Tools / limits |
+|---|---|---|
+| `intellij-plugin-dev` | Kotlin + IntelliJ Platform SDK: actions, tool windows, run configs, JCEF hosting, `plugin.xml`. Prompt with: threading rules (EDT vs. background, `ReadAction`), use services instead of singletons, and `./gradlew test verifyPlugin` must pass | Read, Edit, Write, Bash (Gradle). Works only in `jetbrains/` |
+| `bridge-dev` | TypeScript: `bridge/`, `vscode-shim.ts`, RPC server, Jest tests. Rule: edit upstream `src/` only when the shim can't cover it, and tag the edit `// JB-PORT` | Read, Edit, Write, Bash (npm). Works only in `bridge/`, `webview-shim/` and `src/` |
+| `webview-port` | JCEF shim, theme-variable mapping, webview bundle loading | Read, Edit, Write, Bash |
+| `hub-tester` | Runs the bridge selftest and `tools/hw-tests/` against the robot, then reports pass/fail with logs. **Never edits code.** Runs alone, one at a time, because of the single BLE connection | Read, Bash only |
+
+### Running agents in parallel
+
+- After Phase 1 is merged, `intellij-plugin-dev` (Phases 2–4), `webview-port` (Phase 5) and `general-purpose` (Phase 6 converter) can run side by side in **separate git worktrees**. They touch different directories.
+- `hub-tester` runs are always serialized.
+- `bridge-dev` owns `src/` edits, so give other agents' `src/` needs to it rather than editing in parallel.
+
+---
+
+## 6. Risks
+
+| Risk | Impact | Mitigation |
+|---|---|---|
+| macOS Bluetooth permission for a Node child of PyCharm | Blocks BLE entirely | Phase 0 spike first; fall back to a signed helper app; USB still works without it |
+| The shim grows large because core code leans on VS Code UI | Merge pain with upstream | Turn UI calls into RPC requests to the IDE; keep the `// JB-PORT` edits small; send generic refactors upstream as PRs |
+| JCEF disabled or unavailable (some Linux/remote setups) | Views missing | Detect with `JBCefApp.isSupported()` and fall back to "open in browser" / text-only pseudocode |
+| Native prebuilds don't match the user's Node ABI | Bridge crashes on start | Pin a supported Node major version; check it at startup with a clear error; consider bundling Node (Phase 7) |
+| Upstream keeps moving (active project) | Port falls behind | Add an `upstream` remote; merge monthly; CI runs upstream's Jest suite |
+
+---
+
+## 7. Keeping in sync with upstream
+
+```bash
+git remote add upstream https://github.com/afarago/blocklypy-vscode.git
+git fetch upstream && git merge upstream/master
+```
+
+Conflicts should stay limited to `// JB-PORT` lines in `src/`. After each merge, rerun `npm test`, the bridge selftest and the Phase 8 checklist.
