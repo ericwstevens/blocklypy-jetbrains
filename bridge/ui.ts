@@ -1,7 +1,8 @@
 // JetBrains port: pluggable UI handlers behind the vscode.window shim.
-// Defaults log to stderr and answer "no selection". Phase 1 replaces them with
-// RPC requests to the IDE (ui.message, ui.quickPick, ui.inputBox, ui.progress);
-// the selftest installs non-interactive answers.
+// Defaults log to stderr and answer "no selection". The RPC server
+// (bridge/rpc-server.ts) replaces them with requests to the IDE (ui.message,
+// ui.quickPick, ui.inputBox, ui.progress, editor.saveAll); the selftest installs
+// non-interactive answers.
 
 import { log } from './log';
 
@@ -27,12 +28,14 @@ export interface UiHandlers {
         value?: string;
         placeHolder?: string;
     }): Promise<string | undefined>;
-    /** Progress lifecycle; id is unique per withProgress call. */
+    /** Progress lifecycle; id is unique per withProgress call. Cancel via cancelProgress(id). */
     progress(
         id: number,
         event: 'start' | 'report' | 'end',
-        data: { title?: string; message?: string; increment?: number },
+        data: { title?: string; message?: string; increment?: number; cancellable?: boolean },
     ): void;
+    /** Save editor buffers (upstream 'workbench.action.files.save' before compiling). */
+    saveAll(): Promise<void>;
 }
 
 const defaultHandlers: UiHandlers = {
@@ -52,6 +55,9 @@ const defaultHandlers: UiHandlers = {
     progress(id, event, data) {
         log('debug', `[ui] progress#${id} ${event} ${JSON.stringify(data)}`);
     },
+    saveAll() {
+        return Promise.resolve();
+    },
 };
 
 let handlers: UiHandlers = defaultHandlers;
@@ -62,4 +68,22 @@ export function setUiHandlers(next: Partial<UiHandlers>) {
 
 export function ui(): UiHandlers {
     return handlers;
+}
+
+// ---------------------------------------------------------------- progress cancellation
+
+const progressCancels = new Map<number, () => void>();
+
+/** Called by the shim's withProgress; returns an unregister function. */
+export function registerProgressCancel(id: number, cancel: () => void): () => void {
+    progressCancels.set(id, cancel);
+    return () => progressCancels.delete(id);
+}
+
+/** Cancel a running withProgress task (IDE `ui.cancelProgress`). False if unknown/ended. */
+export function cancelProgress(id: number): boolean {
+    const cancel = progressCancels.get(id);
+    if (!cancel) return false;
+    cancel();
+    return true;
 }

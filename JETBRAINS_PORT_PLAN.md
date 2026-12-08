@@ -114,10 +114,10 @@ Prove the riskiest assumptions before building anything on top of them.
 
 ### Phase 1: Bridge and RPC protocol (2–3 days)
 
-- [ ] Define `docs/rpc-protocol.md` and `bridge/rpc-protocol.ts`. IDE→bridge methods: `scan`, `connect`, `disconnect`, `compileAndRun`, `start`, `stop`, `slots.list/move/clear`, `repl.open/write/close`, `convert`, `analyzeImports`, `autodetect`, `settings.update`. Bridge→IDE notifications: `deviceFound`, `connectionState`, `stdout`, `stderr`, `programState`, `plot`, `log`. Bridge→IDE requests: `ui.quickPick`, `ui.progress`, `ui.message`, `fs.read` (to get unsaved editor contents).
-- [ ] Encode binary payloads as base64. Correlate requests by `id`. Every notification carries a `deviceId`.
-- [ ] Handle supervision: the bridge exits when stdin closes; the IDE restarts it on crash and logs stderr to `idea.log`.
-- [ ] Add Jest tests for the shim and the RPC server, run with the existing `jest` setup and a mocked layer (`mock-layer.ts` / `mock-client.ts` already exist).
+- [x] Define `docs/rpc-protocol.md` and `bridge/rpc-protocol.ts`. IDE→bridge methods: `scan`, `connect`, `disconnect`, `compileAndRun`, `start`, `stop`, `slots.list/move/clear`, `repl.open/write/close`, `convert`, `analyzeImports`, `autodetect`, `settings.update`. Bridge→IDE notifications: `deviceFound`, `connectionState`, `stdout`, `stderr`, `programState`, `plot`, `log`. Bridge→IDE requests: `ui.quickPick`, `ui.progress`, `ui.message`, `fs.read` (to get unsaved editor contents).
+- [x] Encode binary payloads as base64. Correlate requests by `id`. Every notification carries a `deviceId`.
+- [x] Handle supervision: the bridge exits when stdin closes; the IDE restarts it on crash and logs stderr to `idea.log`.
+- [x] Add Jest tests for the shim and the RPC server, run with the existing `jest` setup and a mocked layer (`mock-layer.ts` / `mock-client.ts` already exist).
 
 **Done when:** a scripted RPC session (`bridge/test/rpc.e2e.ts`) connects, runs a program and receives its stdout, both against the mock client and on the robot.
 **Sub-agents:** `Plan` (protocol design review), `bridge-dev`, `hub-tester`.

@@ -1,0 +1,323 @@
+// JetBrains port: JSON-RPC message types shared by the bridge and (mirrored in
+// Kotlin) the IDE plugin. Source of truth: docs/rpc-protocol.md. Keep in sync.
+
+export const PROTOCOL_VERSION = 1;
+
+/** Prefix of ids the bridge uses for its own requests to the IDE ("b-1", "b-2", …). */
+export const BRIDGE_REQUEST_ID_PREFIX = 'b-';
+
+// ---------------------------------------------------------------- JSON-RPC envelope
+
+export type RpcId = number | string;
+
+export interface RpcRequest<P = unknown> {
+    jsonrpc: '2.0';
+    id: RpcId;
+    method: string;
+    params?: P;
+}
+export interface RpcNotification<P = unknown> {
+    jsonrpc: '2.0';
+    method: string;
+    params?: P;
+}
+export interface RpcErrorObject {
+    code: number;
+    message: string;
+    data?: unknown;
+}
+export interface RpcSuccess<R = unknown> {
+    jsonrpc: '2.0';
+    id: RpcId;
+    result: R;
+}
+export interface RpcFailure {
+    jsonrpc: '2.0';
+    id: RpcId | null;
+    error: RpcErrorObject;
+}
+export type RpcResponse<R = unknown> = RpcSuccess<R> | RpcFailure;
+export type RpcMessage = RpcRequest | RpcNotification | RpcResponse;
+
+// ---------------------------------------------------------------- error codes
+
+export const ErrorCodes = {
+    // JSON-RPC 2.0 standard
+    ParseError: -32700,
+    InvalidRequest: -32600,
+    MethodNotFound: -32601,
+    InvalidParams: -32602,
+    InternalError: -32603,
+    // application (JSON-RPC "server error" range)
+    NotImplemented: -32001,
+    NotInitialized: -32002,
+    Busy: -32003,
+    Cancelled: -32004,
+    Timeout: -32005,
+    HubNotFound: -32010,
+    NotConnected: -32011,
+    ConnectFailed: -32012,
+    CompileError: -32020,
+    RunError: -32021,
+    FileNotFound: -32030,
+} as const;
+export type ErrorCode = (typeof ErrorCodes)[keyof typeof ErrorCodes];
+
+// ---------------------------------------------------------------- method names
+
+/** IDE → bridge requests. */
+export const Methods = {
+    Initialize: 'initialize',
+    Shutdown: 'shutdown',
+    Ping: 'ping',
+    Scan: 'scan',
+    Connect: 'connect',
+    Disconnect: 'disconnect',
+    CompileAndRun: 'compileAndRun',
+    Start: 'start',
+    Stop: 'stop',
+    SlotsList: 'slots.list',
+    SlotsMove: 'slots.move',
+    SlotsClear: 'slots.clear',
+    ReplOpen: 'repl.open',
+    ReplWrite: 'repl.write',
+    ReplClose: 'repl.close',
+    Convert: 'convert',
+    AnalyzeImports: 'analyzeImports',
+    Autodetect: 'autodetect',
+    SettingsUpdate: 'settings.update',
+} as const;
+export type MethodName = (typeof Methods)[keyof typeof Methods];
+
+/** IDE → bridge notifications. */
+export const ClientNotifications = {
+    CancelProgress: 'ui.cancelProgress',
+} as const;
+
+/** Bridge → IDE notifications. */
+export const Notifications = {
+    DeviceFound: 'deviceFound',
+    DeviceLost: 'deviceLost',
+    ScanState: 'scanState',
+    ConnectionState: 'connectionState',
+    Stdout: 'stdout',
+    Stderr: 'stderr',
+    ProgramState: 'programState',
+    Plot: 'plot',
+    Log: 'log',
+    Diagnostic: 'diagnostic',
+    Status: 'status',
+    Refresh: 'refresh',
+    Progress: 'ui.progress',
+} as const;
+export type NotificationName = (typeof Notifications)[keyof typeof Notifications];
+
+/** Bridge → IDE requests. */
+export const ClientMethods = {
+    QuickPick: 'ui.quickPick',
+    InputBox: 'ui.inputBox',
+    Message: 'ui.message',
+    FsRead: 'fs.read',
+    SaveAll: 'editor.saveAll',
+} as const;
+export type ClientMethodName = (typeof ClientMethods)[keyof typeof ClientMethods];
+
+// ---------------------------------------------------------------- shared shapes
+
+export interface DeviceInfo {
+    deviceId: string;
+    name: string;
+    /** e.g. "pybricks-ble", "hubos-usb", "mock" */
+    deviceType: string;
+    /** "pybricks" | "hubos" | "mock" */
+    os: string;
+    rssi: number | null;
+    /** layer kind, e.g. "ble", "usb", "mock" */
+    layer: string;
+}
+
+export type ConnectionStateValue = 'connecting' | 'connected' | 'disconnected';
+export type ProgramStateValue = 'compiling' | 'uploading' | 'running' | 'finished' | 'error';
+
+export interface OpenDocument {
+    path: string;
+    text: string;
+}
+
+/** Every bridge → IDE notification carries deviceId (null when not device-specific). */
+export interface DeviceScoped {
+    deviceId: string | null;
+}
+
+// ---------------------------------------------------------------- IDE → bridge params/results
+
+export interface InitializeParams {
+    protocolVersion: number;
+    workspaceRoots?: string[];
+    /** full setting keys, e.g. "blocklypy-vscode.autoconnect-last-device" */
+    settings?: Record<string, unknown>;
+    clientInfo?: { name: string; version?: string };
+}
+export interface InitializeResult {
+    protocolVersion: number;
+    bridgeVersion: string;
+    capabilities: {
+        /** methods that are implemented (others return NotImplemented) */
+        methods: string[];
+        /** connection layers that initialized, e.g. ["ble", "usb"] or ["mock"] */
+        layers: string[];
+    };
+}
+
+export type EmptyResult = Record<string, never>;
+
+export interface PingResult {
+    pong: true;
+    time: number;
+}
+
+export interface ScanParams {
+    /** default "start" */
+    action?: 'start' | 'stop';
+    /** stop scanning after this many ms (start only; default: keep scanning) */
+    timeoutMs?: number;
+}
+export interface ScanResult {
+    scanning: boolean;
+    devices: DeviceInfo[];
+}
+
+export interface ConnectParams {
+    deviceId: string;
+    /** wait up to this long for the device to be (re)discovered; default 10000 */
+    timeoutMs?: number;
+}
+export interface ConnectResult {
+    device: DeviceInfo;
+    /** e.g. [["firmware","v3.6.1"],["hub","SPIKE Prime"]] */
+    info: [string, string][];
+}
+
+export interface CompileAndRunParams {
+    /** absolute path of the program to compile */
+    file: string;
+    /** HubOS slot; overrides a `# LEGO slot:` header only when given */
+    slot?: number;
+    /** unsaved editor buffers; the bridge reads these instead of disk */
+    documents?: OpenDocument[];
+}
+export interface CompileAndRunResult {
+    deviceId: string;
+    file: string;
+    filename: string;
+    slot: number | null;
+    /** compiled size in bytes */
+    size: number;
+}
+
+export interface StartParams {
+    slot?: number;
+}
+
+export interface SettingsUpdateParams {
+    settings: Record<string, unknown>;
+}
+
+// ---------------------------------------------------------------- bridge → IDE notification params
+
+export interface DeviceFoundParams extends DeviceScoped {
+    deviceId: string;
+    device: DeviceInfo;
+}
+export interface DeviceLostParams extends DeviceScoped {
+    deviceId: string;
+}
+export interface ScanStateParams extends DeviceScoped {
+    deviceId: null;
+    scanning: boolean;
+}
+export interface ConnectionStateParams extends DeviceScoped {
+    state: ConnectionStateValue;
+    device: DeviceInfo | null;
+}
+export interface OutputParams extends DeviceScoped {
+    text: string;
+}
+export interface ProgramStateParams extends DeviceScoped {
+    state: ProgramStateValue;
+    file?: string;
+    message?: string;
+}
+export type PlotParams = DeviceScoped &
+    (
+        | { kind: 'start'; columns: string[]; rows: number[][] }
+        | { kind: 'data'; row: number[] }
+    );
+export interface LogParams extends DeviceScoped {
+    message: string;
+    file?: string;
+    line?: number;
+}
+export interface DiagnosticParams extends DeviceScoped {
+    /** null clears all diagnostics */
+    diagnostic: { file: string; line: number; message: string } | null;
+}
+export interface StatusParams extends DeviceScoped {
+    show?: boolean;
+    text?: string;
+    tooltip?: string;
+    message?: string;
+}
+export interface RefreshParams extends DeviceScoped {
+    staleCheck: boolean;
+    statusOnly: boolean;
+}
+export interface ProgressParams extends DeviceScoped {
+    progressId: number;
+    kind: 'begin' | 'report' | 'end';
+    title?: string;
+    cancellable?: boolean;
+    message?: string;
+    /** percent added since the last report */
+    increment?: number;
+}
+export interface CancelProgressParams {
+    progressId: number;
+}
+
+// ---------------------------------------------------------------- bridge → IDE request params/results
+
+export interface QuickPickParams {
+    title?: string;
+    placeHolder?: string;
+    items: { label: string; description?: string; detail?: string }[];
+}
+export interface QuickPickResult {
+    index: number | null;
+}
+export interface InputBoxParams {
+    title?: string;
+    prompt?: string;
+    value?: string;
+    placeHolder?: string;
+    password?: boolean;
+}
+export interface InputBoxResult {
+    value: string | null;
+}
+export interface MessageParams {
+    level: 'info' | 'warn' | 'error';
+    message: string;
+    modal: boolean;
+    items: string[];
+}
+export interface MessageResult {
+    choice: string | null;
+}
+export interface FsReadParams {
+    path: string;
+}
+export interface FsReadResult {
+    /** null: no unsaved buffer for this path (bridge reads disk) */
+    text: string | null;
+}

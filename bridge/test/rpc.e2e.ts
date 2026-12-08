@@ -1,0 +1,373 @@
+// JetBrains port: scripted RPC session against a real bridge child process,
+// speaking docs/rpc-protocol.md over stdio exactly like the IDE plugin will.
+//
+//   node dist/rpc-e2e.js --mock                       (mock hub)
+//   tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub Ruby-v1   (hardware, macOS)
+//
+// Options: --hub <name>  --file <program.py> (default tools/hw-tests/hello.py)
+//          --bridge <dist/bridge.js>  --scan-timeout <s> (15)  --run-timeout <s> (60)
+//          --verbose (relay bridge stderr live)
+// Steps: initialize → ping → notImplemented → scan → connect → compileAndRun
+// (stdout until programState "finished") → disconnect → shutdown → exit 0.
+// Prints PASS/FAIL per step and a summary; exit code 0 only if all passed.
+
+import { ChildProcess, spawn } from 'child_process';
+import * as fs from 'fs';
+import * as path from 'path';
+import {
+    ErrorCodes,
+    PROTOCOL_VERSION,
+    RpcErrorObject,
+    RpcId,
+} from '../rpc-protocol';
+
+type Json = any; // eslint-disable-line @typescript-eslint/no-explicit-any
+
+const ROOT = path.resolve(__dirname, '..');
+
+interface Args {
+    mock: boolean;
+    hub?: string;
+    file: string;
+    bridge: string;
+    scanTimeout: number;
+    runTimeout: number;
+    verbose: boolean;
+}
+
+function parseArgs(argv: string[]): Args {
+    const a: Args = {
+        mock: false,
+        file: path.join(ROOT, 'tools/hw-tests/hello.py'),
+        bridge: path.join(ROOT, 'dist/bridge.js'),
+        scanTimeout: 15,
+        runTimeout: 60,
+        verbose: false,
+    };
+    for (let i = 0; i < argv.length; i++) {
+        const v = argv[i];
+        if (v === '--mock') a.mock = true;
+        else if (v === '--verbose') a.verbose = true;
+        else if (v === '--hub') a.hub = argv[++i];
+        else if (v === '--file') a.file = path.resolve(argv[++i]);
+        else if (v === '--bridge') a.bridge = path.resolve(argv[++i]);
+        else if (v === '--scan-timeout') a.scanTimeout = Number(argv[++i]);
+        else if (v === '--run-timeout') a.runTimeout = Number(argv[++i]);
+        else throw new Error(`unknown option ${v}`);
+    }
+    return a;
+}
+
+class StepError extends Error {}
+
+/** Minimal IDE-side JSON-RPC client over the child's stdio. */
+class Client {
+    private seq = 0;
+    private buf = '';
+    private pending = new Map<RpcId, { resolve(v: Json): void; reject(e: Json): void }>();
+    readonly notifications: { method: string; params: Json; at: number }[] = [];
+    readonly bridgeRequests: string[] = [];
+    readonly protocolViolations: string[] = [];
+    private waiters: { pred: (n: { method: string; params: Json }) => boolean; resolve(n: Json): void }[] = [];
+
+    constructor(private readonly child: ChildProcess) {
+        child.stdout!.setEncoding('utf8');
+        child.stdout!.on('data', (chunk: string) => {
+            this.buf += chunk;
+            let nl: number;
+            while ((nl = this.buf.indexOf('\n')) >= 0) {
+                const line = this.buf.slice(0, nl);
+                this.buf = this.buf.slice(nl + 1);
+                if (line.trim()) this.onLine(line);
+            }
+        });
+    }
+
+    private send(msg: Json) {
+        this.child.stdin!.write(JSON.stringify({ jsonrpc: '2.0', ...msg }) + '\n');
+    }
+
+    private onLine(line: string) {
+        let msg: Json;
+        try {
+            msg = JSON.parse(line);
+        } catch {
+            this.protocolViolations.push(`non-JSON stdout line: ${line.slice(0, 120)}`);
+            return;
+        }
+        if (msg.jsonrpc !== '2.0') this.protocolViolations.push(`missing jsonrpc: ${line.slice(0, 120)}`);
+        if (typeof msg.method === 'string' && msg.id !== undefined) return this.answer(msg);
+        if (typeof msg.method === 'string') {
+            if (!msg.params || !('deviceId' in msg.params))
+                this.protocolViolations.push(`notification without deviceId: ${msg.method}`);
+            const n = { method: msg.method, params: msg.params, at: Date.now() };
+            this.notifications.push(n);
+            this.waiters = this.waiters.filter((w) => {
+                if (!w.pred(n)) return true;
+                w.resolve(n);
+                return false;
+            });
+            return;
+        }
+        const p = this.pending.get(msg.id);
+        if (!p) return void this.protocolViolations.push(`response for unknown id ${msg.id}`);
+        this.pending.delete(msg.id);
+        if (msg.error) p.reject(msg.error);
+        else p.resolve(msg.result);
+    }
+
+    /** Answer bridge → IDE requests automatically (non-interactive IDE). */
+    private answer(msg: Json) {
+        this.bridgeRequests.push(msg.method);
+        if (typeof msg.id !== 'string' || !msg.id.startsWith('b-'))
+            this.protocolViolations.push(`bridge request id without "b-" prefix: ${msg.id}`);
+        let result: Json;
+        switch (msg.method) {
+            case 'ui.message':
+                log(`  ui.message [${msg.params.level}] ${msg.params.message}`);
+                result = { choice: msg.params.items?.[0] ?? null };
+                break;
+            case 'ui.quickPick':
+                result = { index: msg.params.items?.length ? 0 : null };
+                break;
+            case 'ui.inputBox':
+                result = { value: null };
+                break;
+            case 'fs.read':
+                result = { text: null };
+                break;
+            case 'editor.saveAll':
+                result = {};
+                break;
+            default:
+                this.send({ id: msg.id, error: { code: ErrorCodes.MethodNotFound, message: msg.method } });
+                return;
+        }
+        this.send({ id: msg.id, result });
+    }
+
+    request(method: string, params: Json = {}, timeoutMs = 30000): Promise<Json> {
+        const id = ++this.seq;
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => {
+                this.pending.delete(id);
+                reject(new StepError(`${method}: no response in ${timeoutMs} ms`));
+            }, timeoutMs);
+            this.pending.set(id, {
+                resolve: (v) => (clearTimeout(timer), resolve(v)),
+                reject: (e) => (clearTimeout(timer), reject(e)),
+            });
+            this.send({ id, method, params });
+        });
+    }
+
+    /** Resolve with the first notification (already received after `since`, or future) matching pred. */
+    waitFor(pred: (n: { method: string; params: Json }) => boolean, timeoutMs: number, since = 0): Promise<Json | undefined> {
+        const seen = this.notifications.find((n) => n.at >= since && pred(n));
+        if (seen) return Promise.resolve(seen);
+        return new Promise((resolve) => {
+            const w = { pred, resolve: (n: Json) => (clearTimeout(timer), resolve(n)) };
+            const timer = setTimeout(() => {
+                this.waiters = this.waiters.filter((x) => x !== w);
+                resolve(undefined);
+            }, timeoutMs);
+            this.waiters.push(w);
+        });
+    }
+}
+
+function log(s: string) {
+    process.stdout.write(s + '\n');
+}
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function main(): Promise<number> {
+    let args: Args;
+    try {
+        args = parseArgs(process.argv.slice(2));
+    } catch (e) {
+        process.stderr.write(`${String(e)}\n`);
+        return 64;
+    }
+    if (!fs.existsSync(args.bridge)) {
+        log(`FAIL bridge not built: ${args.bridge} (run npm run build:bridge)`);
+        return 1;
+    }
+
+    const env = { ...process.env };
+    if (args.mock) env.BLOCKLYPY_BRIDGE_MOCK = '1';
+    const child = spawn(process.execPath, [args.bridge], { cwd: ROOT, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const stderrTail: string[] = [];
+    child.stderr!.setEncoding('utf8');
+    child.stderr!.on('data', (chunk: string) => {
+        for (const line of chunk.split('\n').filter(Boolean)) {
+            stderrTail.push(line);
+            if (stderrTail.length > 60) stderrTail.shift();
+            if (args.verbose) process.stderr.write(`  bridge| ${line}\n`);
+        }
+    });
+    const exited = new Promise<number | null>((resolve) => child.on('exit', (code) => resolve(code)));
+    const client = new Client(child);
+
+    const results: { step: string; ok: boolean; detail: string }[] = [];
+    const step = async (name: string, fn: () => Promise<string>) => {
+        try {
+            const detail = await fn();
+            results.push({ step: name, ok: true, detail });
+            log(`PASS ${name}${detail ? ` — ${detail}` : ''}`);
+            return true;
+        } catch (e) {
+            const detail = e instanceof Error ? e.message : JSON.stringify(e);
+            results.push({ step: name, ok: false, detail });
+            log(`FAIL ${name} — ${detail}`);
+            return false;
+        }
+    };
+    const expect = (cond: unknown, msg: string) => {
+        if (!cond) throw new StepError(msg);
+    };
+
+    log(`rpc e2e: ${args.mock ? 'mock hub' : `hub ${args.hub ?? '(first found)'}`}, program ${path.relative(ROOT, args.file)}`);
+
+    let deviceId: string | undefined;
+    let ok =
+        (await step('initialize', async () => {
+            const r = await client.request('initialize', {
+                protocolVersion: PROTOCOL_VERSION,
+                workspaceRoots: [ROOT],
+                settings: { 'blocklypy-vscode.autoconnect-last-device': false },
+                clientInfo: { name: 'rpc-e2e', version: '1' },
+            });
+            expect(r.protocolVersion === PROTOCOL_VERSION, `protocolVersion ${r.protocolVersion}`);
+            expect(r.capabilities?.methods?.includes('compileAndRun'), 'compileAndRun not in capabilities');
+            return `bridge ${r.bridgeVersion}, layers ${r.capabilities.layers.join(',')}`;
+        })) &&
+        (await step('ping', async () => {
+            const r = await client.request('ping');
+            expect(r.pong === true, 'no pong');
+            return '';
+        })) &&
+        (await step('notImplemented', async () => {
+            const err: RpcErrorObject = await client.request('slots.list').then(
+                () => ({ code: 0, message: 'resolved' }),
+                (e: RpcErrorObject) => e,
+            );
+            expect(err.code === ErrorCodes.NotImplemented, `slots.list → ${err.code} ${err.message}`);
+            return `slots.list → ${err.code}`;
+        }));
+
+    ok =
+        ok &&
+        (await step('scan', async () => {
+            const since = Date.now();
+            const match = (d: Json) => !args.hub || d?.name === args.hub;
+            const r = await client.request('scan', { action: 'start', timeoutMs: args.scanTimeout * 1000 });
+            const already = (r.devices as Json[]).find(match);
+            const found =
+                already ??
+                (await client.waitFor((n) => n.method === 'deviceFound' && match(n.params.device), args.scanTimeout * 1000, since))
+                    ?.params.device;
+            if (!found) throw new StepError('hub not found — is it on?');
+            deviceId = found.deviceId;
+            return `${found.name} (${found.deviceId}, ${found.layer}, rssi ${found.rssi})`;
+        }));
+
+    ok =
+        ok &&
+        (await step('connect', async () => {
+            const since = Date.now();
+            const r = await client.request('connect', { deviceId }, 60000);
+            expect(r.device?.deviceId === deviceId, `connected to ${r.device?.deviceId}`);
+            const cs = await client.waitFor(
+                (n) => n.method === 'connectionState' && n.params.state === 'connected',
+                5000,
+                since,
+            );
+            expect(cs, 'no connectionState "connected" notification');
+            const info = Object.fromEntries(r.info as [string, string][]);
+            return Object.entries(info).map(([k, v]) => `${k}=${v}`).join(' ');
+        }));
+
+    ok =
+        ok &&
+        (await step('compileAndRun', async () => {
+            const since = Date.now();
+            // send the program as an unsaved buffer (the IDE always sends its dirty documents)
+            const text = fs.readFileSync(args.file, 'utf8') + '\n# rpc-e2e unsaved buffer\n';
+            const r = await client.request(
+                'compileAndRun',
+                { file: args.file, documents: [{ path: args.file, text }] },
+                120000,
+            );
+            expect(r.size > 0, `compiled size ${r.size}`);
+            const fin = await client.waitFor(
+                (n) => n.method === 'programState' && ['finished', 'error'].includes(n.params.state),
+                args.runTimeout * 1000,
+                since,
+            );
+            expect(fin, `program did not finish in ${args.runTimeout}s`);
+            expect(fin.params.state === 'finished', `programState ${fin.params.state}: ${fin.params.message}`);
+            await sleep(1000); // trailing stdout lines
+            const out = client.notifications
+                .filter((n) => n.at >= since && n.method === 'stdout')
+                .map((n) => n.params.text as string)
+                .join('');
+            for (const line of out.split('\n').filter(Boolean)) log(`  stdout| ${line}`);
+            const states = client.notifications
+                .filter((n) => n.at >= since && n.method === 'programState')
+                .map((n) => n.params.state);
+            expect(out.length > 0, 'no stdout notifications');
+            if (args.mock) expect(out.includes('[mock hub] program finished'), 'mock output missing');
+            else expect(/hello 1/.test(out) && /\bdone\b/.test(out), 'expected "hello 1" … "done" in stdout');
+            return `${r.filename} ${r.size} bytes, states ${states.join('→')}`;
+        }));
+
+    const connected = results.some((r) => r.step === 'connect' && r.ok);
+    if (connected)
+        await step('disconnect', async () => {
+            const since = Date.now();
+            await client.request('disconnect', {}, 20000);
+            const cs = await client.waitFor(
+                (n) => n.method === 'connectionState' && n.params.state === 'disconnected',
+                10000,
+                since,
+            );
+            expect(cs, 'no connectionState "disconnected" notification');
+            return '';
+        });
+
+    await step('shutdown', async () => {
+        await client.request('shutdown', {}, 20000);
+        child.stdin!.end();
+        const code = await Promise.race([exited, sleep(10000).then(() => 'timeout' as const)]);
+        expect(code !== 'timeout', 'bridge did not exit within 10 s of stdin close');
+        expect(code === 0, `bridge exit code ${code}`);
+        return `exit ${code}`;
+    });
+
+    await step('protocol', async () => {
+        expect(client.protocolViolations.length === 0, client.protocolViolations.slice(0, 5).join('; '));
+        const counts = new Map<string, number>();
+        for (const n of client.notifications) counts.set(n.method, (counts.get(n.method) ?? 0) + 1);
+        const reqs = Array.from(new Set(client.bridgeRequests)).join(',') || 'none';
+        return `notifications ${Array.from(counts, ([k, v]) => `${k}×${v}`).join(' ')}; bridge requests ${reqs}`;
+    });
+
+    if (child.exitCode === null) child.kill();
+    const failed = results.filter((r) => !r.ok);
+    if (failed.length) {
+        log('--- bridge stderr (tail) ---');
+        stderrTail.forEach((l) => log(`  ${l}`));
+    }
+    log(`SUMMARY: ${failed.length ? 'FAIL' : 'PASS'} (${results.length - failed.length}/${results.length} steps passed${ok ? '' : ', stopped early'})`);
+    return failed.length ? 1 : 0;
+}
+
+main().then(
+    (code) => process.exit(code),
+    (e: unknown) => {
+        process.stderr.write(`rpc e2e crashed: ${String(e)}\n`);
+        process.exit(1);
+    },
+);

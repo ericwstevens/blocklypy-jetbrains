@@ -20,10 +20,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { DeviceMetadata } from '../src/communication';
 import { BaseClient } from '../src/communication/clients/base-client';
-import { MockClient } from '../src/communication/clients/mock-client';
 import { ConnectionManager } from '../src/communication/connection-manager';
-import { BaseLayer, DeviceChangeEvent, LayerDescriptor, LayerKind } from '../src/communication/layers/base-layer';
-import { MockDeviceMetadata, MockLayer } from '../src/communication/layers/mock-layer';
+import { BaseLayer, DeviceChangeEvent } from '../src/communication/layers/base-layer';
 import { runAsync } from '../src/logic/run';
 import { HubTypeDescriptors } from '../src/pybricks/autodetect/const';
 import {
@@ -33,9 +31,9 @@ import {
     pnpIdUUID,
 } from '../src/pybricks/ble-device-info-service/protocol';
 import { UUIDu } from '../src/communication/utils';
-import { onStateChange, setState, StateProp } from '../src/logic/state';
+import { onStateChange, StateProp } from '../src/logic/state';
+import { loadBridgeLayers } from './layers';
 import { log, writeStdout } from './log';
-import { patchNobleUnsubscribe, patchPybricksBleClient } from './patches';
 import { settings } from './settings';
 import { registerBridgeStateSagas } from './state-sagas';
 import { setUiHandlers } from './ui';
@@ -116,121 +114,10 @@ const USAGE = `usage:
                       [--scan-timeout 15] [--slot 0] [--mock] [--no-usb] [--no-ble]
 `;
 
-// ---------------------------------------------------------------- mock hub
-
-/** MockClient that "runs" uploads: echoes what it received through the real stdout path. */
-class SelftestMockClient extends MockClient {
-    private _upload: { data: Uint8Array; slot: number; filename?: string } | undefined;
-    private _runTimer: NodeJS.Timeout | undefined;
-
-    public override async action_upload(
-        data: Uint8Array,
-        slot: number,
-        filename?: string,
-        _progressCb?: (incrementPct: number) => void,
-    ) {
-        this._upload = { data, slot, filename };
-        return Promise.resolve();
-    }
-
-    public override async action_start(slot?: number) {
-        const upload = this._upload;
-        setState(StateProp.Running, true);
-        this._runTimer = setTimeout(() => {
-            void (async () => {
-                await this.handleWriteStdout(
-                    `[mock hub] slot ${slot ?? '-'}: ${upload?.filename} (${upload?.data.byteLength ?? 0} bytes)\n`,
-                );
-                for (const m of upload ? decodeMultiMpy(upload.data) : []) {
-                    await this.handleWriteStdout(
-                        `[mock hub]   module ${m.name}: ${m.size} bytes mpy v${m.version}\n`,
-                    );
-                }
-                await this.handleWriteStdout('[mock hub] program finished\n');
-                setState(StateProp.Running, false);
-            })();
-        }, 100);
-        return Promise.resolve();
-    }
-
-    public override async action_stop() {
-        clearTimeout(this._runTimer);
-        setState(StateProp.Running, false);
-        return Promise.resolve();
-    }
-}
-
-/** Parse the multi-file blob built by compileWorkerAsync: [u32le len][name\0][mpy]... */
-function decodeMultiMpy(data: Uint8Array) {
-    const out: { name: string; size: number; version: number }[] = [];
-    const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
-    let off = 0;
-    while (off + 4 <= data.byteLength) {
-        const len = view.getUint32(off, true);
-        off += 4;
-        const end = data.indexOf(0, off);
-        if (end < 0) break;
-        const name = Buffer.from(data.subarray(off, end)).toString('utf8');
-        off = end + 1;
-        out.push({ name, size: len, version: data[off + 1] ?? 0 }); // mpy header: 'M', version
-        off += len;
-    }
-    return out;
-}
-
-/** MockLayer that "discovers" one mock hub when scanning starts. */
-class SelftestMockLayer extends MockLayer {
-    public static override readonly descriptor: LayerDescriptor = {
-        id: 'selftest-mock',
-        name: 'Mock',
-        kind: LayerKind.MOCK,
-        canScan: true,
-    } as const;
-
-    public override async startScanning(): Promise<void> {
-        setTimeout(() => {
-            const metadata = new MockDeviceMetadata(MockClient.deviceType);
-            metadata.mockid = 'Mock SPIKE Prime';
-            this._allDevices.set(metadata.id, metadata);
-            this._deviceChange.fire({ metadata, layer: this } satisfies DeviceChangeEvent);
-        }, 200);
-        return Promise.resolve();
-    }
-
-    public override stopScanning(): void {}
-
-    public override async connect(id: string, devtype: string): Promise<void> {
-        const metadata = this._allDevices.get(id);
-        if (!metadata) throw new Error(`Device ${id} not found.`);
-        BaseLayer.activeClient = new SelftestMockClient(metadata, this);
-        // skip MockLayer.connect (it would install a plain MockClient)
-        await BaseLayer.prototype.connect.call(this, id, devtype);
-    }
-}
-
 // ---------------------------------------------------------------- helpers
 
 function loadLayers(args: Args): (typeof BaseLayer)[] {
-    if (args.mock) return [SelftestMockLayer];
-    const layers: (typeof BaseLayer)[] = [];
-    if (args.ble) {
-        // lazy require (not import()): noble loads only when BLE is wanted, same chunk
-        const { BLELayer } =
-            require('../src/communication/layers/ble-layer') as typeof import('../src/communication/layers/ble-layer');
-        layers.push(BLELayer);
-        patchPybricksBleClient();
-        patchNobleUnsubscribe();
-    }
-    if (args.usb) {
-        try {
-            const { USBLayer } =
-                require('../src/communication/layers/usb-layer') as typeof import('../src/communication/layers/usb-layer');
-            layers.push(USBLayer);
-        } catch (e) {
-            log('warn', 'USB layer unavailable, continuing with BLE only:', e);
-        }
-    }
-    return layers;
+    return loadBridgeLayers({ mock: args.mock, ble: args.ble, usb: args.usb });
 }
 
 function osOf(deviceType: string) {

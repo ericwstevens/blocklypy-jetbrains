@@ -805,6 +805,8 @@
     "prepublishOnly": "npm run changelog:release && npm run changelog:check && npm run changelog:commit-if-only",
     "compile": "webpack",
     "build:bridge": "webpack --config webpack.bridge.js",
+    "test:bridge": "jest bridge",
+    "e2e:bridge": "node dist/rpc-e2e.js --mock",
     "compile-dev": "rm -rf dist && NODE_ENV=development webpack",
     "watch": "NODE_ENV=development webpack --watch --config-node-env development --devtool source-map",
     "watch-dev": "NODE_ENV=development webpack --watch --config-node-env development --devtool source-map",

@@ -7,5 +7,5 @@
         "noEmit": false
     },
     "include": ["./**/*.ts", "../src/**/*.d.ts"],
-    "exclude": ["../node_modules", "./test/**"]
+    "exclude": ["../node_modules", "./test/**/*.test.ts"]
 }

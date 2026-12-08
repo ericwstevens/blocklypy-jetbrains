@@ -17,7 +17,7 @@ export function log(level: LogLevel, ...args: unknown[]) {
 
 /**
  * Bridge-side events raised by the overrides/shim in place of VS Code UI.
- * Phase 1 turns these into JSON-RPC notifications to the IDE.
+ * bridge/rpc-server.ts turns these into JSON-RPC notifications to the IDE.
  *
  * - 'log'        (message: string, filepath?: string, line?: number)      debug channel
  * - 'hubOutput'  (text: string, isError: boolean)                         program stdout

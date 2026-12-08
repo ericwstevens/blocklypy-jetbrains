@@ -2,7 +2,9 @@
 //
 //   node dist/bridge.js --selftest scan [--timeout 15] [--mock] [--no-usb] [--no-ble]
 //   node dist/bridge.js --selftest run <file.py> [--name <hub>] [--timeout 60] [--mock]
-//   node dist/bridge.js            JSON-RPC server over stdio (Phase 1)
+//   node dist/bridge.js [--mock] [--no-usb] [--no-ble]
+//       JSON-RPC server on stdin/stdout (docs/rpc-protocol.md); exits when stdin
+//       closes. BLOCKLYPY_BRIDGE_MOCK=1 is the same as --mock.
 import './stdio-guard';
 
 import { log } from './log';
@@ -23,8 +25,23 @@ async function main(argv: string[]): Promise<number> {
         process.stderr.write(`blocklypy bridge ${__BRIDGE_VERSION__}\n`);
         return 0;
     }
-    process.stderr.write('RPC server: Phase 1\n'); // JSON-RPC over stdio lands in Phase 1
-    return 0;
+    return runRpcServer(argv);
+}
+
+function runRpcServer(argv: string[]): Promise<number> {
+    const { startBridgeServer } = require('./rpc-server') as typeof import('./rpc-server');
+    const { loadBridgeLayers } = require('./layers') as typeof import('./layers');
+    const mock = argv.includes('--mock') || /^(1|true|yes)$/i.test(process.env.BLOCKLYPY_BRIDGE_MOCK ?? '');
+    const layerOpts = { mock, ble: !argv.includes('--no-ble'), usb: !argv.includes('--no-usb') };
+    log('info', `rpc server ${__BRIDGE_VERSION__} on stdio (pid ${process.pid}${mock ? ', mock hub' : ''})`);
+    return new Promise<number>((resolve) => {
+        startBridgeServer(process.stdin, process.stdout, {
+            version: __BRIDGE_VERSION__,
+            layers: () => loadBridgeLayers(layerOpts),
+            // let queued protocol lines reach the IDE before exiting
+            onExit: (code) => process.stdout.write('', () => resolve(code)),
+        });
+    });
 }
 
 main(process.argv.slice(2)).then(

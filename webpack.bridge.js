@@ -1,5 +1,6 @@
 //@ts-check
-// JetBrains port: builds the Node sidecar bridge (dist/bridge.js).
+// JetBrains port: builds the Node sidecar bridge (dist/bridge.js) and the
+// scripted RPC session test (dist/rpc-e2e.js, see bridge/test/rpc.e2e.ts).
 // Upstream src/ is bundled with `vscode` aliased to bridge/vscode-shim.ts and
 // UI-only modules swapped for bridge/overrides/* stand-ins (see OVERRIDES).
 
@@ -106,7 +107,7 @@ const { defaults, version } = configDefaults();
 module.exports = {
     target: 'node',
     mode: 'none',
-    entry: { bridge: './bridge/main.ts' },
+    entry: { bridge: './bridge/main.ts', 'rpc-e2e': './bridge/test/rpc.e2e.ts' },
     output: {
         filename: '[name].js',
         path: path.resolve(ROOT, 'dist'),

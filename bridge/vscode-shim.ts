@@ -14,7 +14,7 @@ import * as fs from 'fs';
 import * as nodePath from 'path';
 import { bridgeEvents, log } from './log';
 import { settings } from './settings';
-import { QuickPickItemLike, ui } from './ui';
+import { QuickPickItemLike, registerProgressCancel, ui } from './ui';
 
 // ---------------------------------------------------------------- basics
 
@@ -302,23 +302,89 @@ export class BridgeTextDocument {
     get lineCount() {
         return this._text.split('\n').length;
     }
+    /**
+     * Upstream saves dirty imports and then reads them from disk. The bridge never
+     * writes user files; workspace.fs.readFile serves this buffer instead (overlay).
+     */
     save() {
+        this.isDirty = false;
         return Promise.resolve(true);
     }
 }
 
 let activeDocument: BridgeTextDocument | undefined;
 
+/** Unsaved IDE buffers (compileAndRun `documents`), keyed by resolved fs path. */
+const openDocuments = new Map<string, BridgeTextDocument>();
+/** Asks the IDE for an unsaved buffer (`fs.read`); undefined → read disk. */
+export type DocumentProvider = (fsPath: string) => Promise<string | undefined>;
+let documentProvider: DocumentProvider | undefined;
+const providerCache = new Map<string, Promise<string | undefined>>();
+
+const docKey = (p: string) => nodePath.resolve(p);
+
 /**
  * Bridge API (not part of vscode): set the document that upstream code sees as
- * window.activeTextEditor. Phase 1 fills this from the IDE (fs.read / unsaved buffer).
+ * window.activeTextEditor (reuses the open-document entry for the same path).
  */
 export function __setActiveDocument(
     doc: { fsPath: string; content: string; languageId?: string } | undefined,
 ) {
-    activeDocument = doc
-        ? new BridgeTextDocument(doc.fsPath, doc.content, doc.languageId ?? 'python')
-        : undefined;
+    if (!doc) {
+        activeDocument = undefined;
+        return;
+    }
+    const open = openDocuments.get(docKey(doc.fsPath));
+    if (open && open.getText() === doc.content) activeDocument = open;
+    else activeDocument = new BridgeTextDocument(doc.fsPath, doc.content, doc.languageId ?? 'python');
+}
+
+/**
+ * Bridge API: start a document session. `documents` are unsaved buffers that
+ * shadow disk content (workspace.textDocuments + workspace.fs.readFile/stat);
+ * `provider` is asked for other .py files (results cached for the session).
+ */
+export function __setDocumentSession(
+    documents: { fsPath: string; content: string }[],
+    provider?: DocumentProvider,
+) {
+    openDocuments.clear();
+    providerCache.clear();
+    for (const d of documents) {
+        const doc = new BridgeTextDocument(d.fsPath, d.content);
+        doc.isDirty = true;
+        openDocuments.set(docKey(d.fsPath), doc);
+    }
+    documentProvider = provider;
+}
+
+/** Bridge API: end the document session (disk is the only source again). */
+export function __clearDocumentSession() {
+    __setDocumentSession([], undefined);
+}
+
+/** Unsaved text for a path, if the IDE has one (session documents, then provider). */
+async function overlayText(fsPath: string): Promise<string | undefined> {
+    const key = docKey(fsPath);
+    const open = openDocuments.get(key);
+    if (open) return open.getText();
+    if (!documentProvider || !/\.py$/i.test(key)) return undefined;
+    let pending = providerCache.get(key);
+    if (!pending) {
+        pending = documentProvider(key).catch((e: unknown) => {
+            log('warn', `[shim] document provider failed for ${key}:`, e);
+            return undefined;
+        });
+        providerCache.set(key, pending);
+    }
+    return pending;
+}
+
+let workspaceRoots: string[] | undefined;
+
+/** Bridge API: project roots from the IDE (`initialize.workspaceRoots`). */
+export function __setWorkspaceRoots(roots: string[] | undefined) {
+    workspaceRoots = roots?.length ? roots.map((r) => nodePath.resolve(r)) : undefined;
 }
 
 // ---------------------------------------------------------------- workspace
@@ -329,7 +395,16 @@ function toUint8(buf: Buffer) {
 
 const fileSystem = {
     async stat(uri: Uri) {
-        const st = await fs.promises.stat(uri.fsPath);
+        let st: fs.Stats;
+        try {
+            st = await fs.promises.stat(uri.fsPath);
+        } catch (e) {
+            // an unsaved buffer that was never written to disk still counts as a file
+            const open = openDocuments.get(docKey(uri.fsPath));
+            if (!open) throw e;
+            const now = Date.now();
+            return { type: FileType.File, ctime: now, mtime: now, size: open.getText().length };
+        }
         return {
             type: st.isDirectory()
                 ? FileType.Directory
@@ -342,6 +417,8 @@ const fileSystem = {
         };
     },
     async readFile(uri: Uri): Promise<Uint8Array> {
+        const text = await overlayText(uri.fsPath);
+        if (text !== undefined) return toUint8(Buffer.from(text, 'utf8'));
         return toUint8(await fs.promises.readFile(uri.fsPath));
     },
     async writeFile(uri: Uri, content: Uint8Array) {
@@ -408,12 +485,15 @@ export const workspace = {
     getConfiguration,
     onDidChangeConfiguration: configurationChanged.event,
     get workspaceFolders(): { uri: Uri; name: string; index: number }[] | undefined {
-        // Phase 1: project roots come from the IDE
-        const root = process.env.BLOCKLYPY_WORKSPACE_ROOT;
-        return root ? [{ uri: Uri.file(root), name: nodePath.basename(root), index: 0 }] : undefined;
+        // project roots come from the IDE (initialize); env var for CLI use
+        const env = process.env.BLOCKLYPY_WORKSPACE_ROOT;
+        const roots = workspaceRoots ?? (env ? [env] : undefined);
+        return roots?.map((r, index) => ({ uri: Uri.file(r), name: nodePath.basename(r), index }));
     },
     get textDocuments(): BridgeTextDocument[] {
-        return activeDocument ? [activeDocument] : [];
+        const docs = Array.from(openDocuments.values());
+        if (activeDocument && !docs.includes(activeDocument)) docs.unshift(activeDocument);
+        return docs;
     },
     async openTextDocument(arg: Uri | string | { content?: string; language?: string }) {
         if (arg instanceof Uri || typeof arg === 'string') {
@@ -498,13 +578,15 @@ export const window = {
     ): Promise<R> {
         const id = ++progressSeq;
         const cts = new CancellationTokenSource();
-        ui().progress(id, 'start', { title: options?.title });
+        const unregister = registerProgressCancel(id, () => cts.cancel());
+        ui().progress(id, 'start', { title: options?.title, cancellable: !!options?.cancellable });
         try {
             return await task(
                 { report: (v) => ui().progress(id, 'report', v ?? {}) },
                 cts.token,
             );
         } finally {
+            unregister();
             ui().progress(id, 'end', {});
             cts.dispose();
         }
@@ -548,9 +630,12 @@ export const window = {
 
 // ---------------------------------------------------------------- commands, languages, debug, misc
 
+/** Save commands upstream runs before compiling → IDE `editor.saveAll`. */
+const SAVE_COMMANDS = new Set(['workbench.action.files.save', 'workbench.action.files.saveAll']);
+
 export const commands = {
     executeCommand(command: string, ..._args: unknown[]): Promise<any> {
-        // Phase 1: forward relevant ones (e.g. save, focus) to the IDE
+        if (SAVE_COMMANDS.has(command)) return ui().saveAll();
         log('debug', `[shim] executeCommand(${command}) ignored`);
         return Promise.resolve(undefined);
     },

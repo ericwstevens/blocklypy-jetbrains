@@ -17,6 +17,12 @@ All significant updates to the "blocklypy" extension are tracked in this file.
   use Bluetooth; plus a BLE scan spike and a motor-safe `hello.py`.
 - Add `docs/vscode-api-inventory.md`, mapping every `vscode.*` call the bridge
   pulls in to shim, IDE RPC or drop.
+- The bridge now runs a JSON-RPC 2.0 server on stdin/stdout (documented in
+  `docs/rpc-protocol.md`): scan, connect, compile-and-run with unsaved editor
+  buffers, start/stop, and program output, prompts and progress sent to the IDE.
+- Add Jest tests for the bridge shim and RPC server (`npm run test:bridge`) and
+  a scripted RPC session test (`npm run e2e:bridge`, or on a hub through
+  `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name>`).
 
 ### Changed
 
