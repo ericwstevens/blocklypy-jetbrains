@@ -59,6 +59,12 @@
             <action id="dev.jbport.robothub.StopProgram" class="dev.jbport.robothub.actions.StopProgramAction"
                     text="Stop Program" description="Stop the program running on the hub" icon="AllIcons.Actions.Suspend"/>
             <separator/>
+            <action id="dev.jbport.robothub.DetectHubAndCreateProgram" class="dev.jbport.robothub.autodetect.DetectHubAndCreateProgramAction"
+                    text="Detect Hub and Create Program…" description="Detect the devices on the connected hub, ask for the robot's wheel size and create a Pybricks starter file"
+                    icon="AllIcons.Actions.AddFile">
+                <add-to-group group-id="ToolsMenu" anchor="last"/>
+            </action>
+            <separator/>
             <action id="dev.jbport.robothub.RestartBridge" class="dev.jbport.robothub.actions.RestartBridgeAction"
                     text="Restart Bridge" description="Restart the Node.js bridge process" icon="AllIcons.Actions.Restart"/>
         </group>
@@ -82,6 +88,15 @@
             <separator/>
             <action id="dev.jbport.robothub.ClearRepl" class="dev.jbport.robothub.repl.ClearReplAction"
                     text="Clear" description="Clear the REPL output" icon="AllIcons.Actions.GC"/>
+        </group>
+        <group id="dev.jbport.robothub.DatalogToolbar" text="Datalog">
+            <action id="dev.jbport.robothub.ClearDatalog" class="dev.jbport.robothub.datalog.ClearDatalogAction"
+                    text="Clear Datalog" description="Clear the plotted data (and stop appending to an exported CSV)" icon="AllIcons.Actions.GC"/>
+            <action id="dev.jbport.robothub.ToggleDatalogChartType" class="dev.jbport.robothub.datalog.ToggleDatalogChartTypeAction"
+                    text="Toggle Chart Type" description="Switch the datalog chart between line and bar" icon="AllIcons.Actions.Diff"/>
+            <action id="dev.jbport.robothub.ExportDatalogCsv" class="dev.jbport.robothub.datalog.ExportDatalogCsvAction"
+                    text="Export CSV…" description="Write the datalog to a CSV file (rows keep being appended while the program plots)"
+                    icon="AllIcons.ToolbarDecorator.Export"/>
         </group>
         <group id="dev.jbport.robothub.LegoViewerToolbar" text="LEGO Viewer">
             <action id="dev.jbport.robothub.LegoShowPreview" class="dev.jbport.robothub.lego.ShowLegoPreviewAction"

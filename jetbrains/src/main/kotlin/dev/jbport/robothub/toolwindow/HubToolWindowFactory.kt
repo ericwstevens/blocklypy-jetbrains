@@ -24,7 +24,16 @@ import com.intellij.ui.ScrollPaneFactory
 import com.intellij.ui.SimpleTextAttributes
 import com.intellij.ui.components.JBList
 import com.intellij.ui.content.ContentFactory
+import com.intellij.openapi.application.EDT
+import com.intellij.openapi.wm.IdeFocusManager
+import com.intellij.ui.content.ContentManagerEvent
+import com.intellij.ui.content.ContentManagerListener
+import dev.jbport.robothub.bridge.BridgeEvent
+import dev.jbport.robothub.bridge.BridgeService
 import dev.jbport.robothub.bridge.DeviceInfo
+import dev.jbport.robothub.datalog.DatalogPanel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import dev.jbport.robothub.bridge.SlotInfo
 import dev.jbport.robothub.hub.BridgeStatus
 import dev.jbport.robothub.hub.ConnectionPhase
@@ -54,7 +63,33 @@ class HubToolWindowFactory : ToolWindowFactory, DumbAware {
         replContent.setDisposer(repl)
         replContent.preferredFocusableComponent = repl.preferredFocus
         toolWindow.contentManager.addContent(replContent)
+        addDatalog(project, toolWindow)
         HubSessionService.getInstance().ensureStarted()
+    }
+
+    /** "Datalog" tab: the JCEF page is created when the tab is first selected and disposed with the tab. */
+    private fun addDatalog(project: Project, toolWindow: ToolWindow) {
+        val datalog = DatalogPanel(project)
+        val content = ContentFactory.getInstance().createContent(datalog, "Datalog", false)
+        content.setDisposer(datalog)
+        val manager = toolWindow.contentManager
+        manager.addContent(content)
+        manager.addContentManagerListener(object : ContentManagerListener {
+            override fun selectionChanged(event: ContentManagerEvent) {
+                if (event.content === content && event.operation == ContentManagerEvent.ContentOperation.add) datalog.activate()
+            }
+        })
+        if (manager.selectedContent === content) datalog.activate()
+        // Upstream focuses the Datalog view when a plot with data columns starts; here only in the focused project
+        // and without taking focus from the editor.
+        BridgeService.getInstance().addListener(datalog) { e ->
+            if (e is BridgeEvent.Plot && e.kind == "start" && (e.columns?.size ?: 0) > 1) {
+                withContext(Dispatchers.EDT) {
+                    if (project.isDisposed || IdeFocusManager.getGlobalInstance().lastFocusedFrame?.project != project) return@withContext
+                    toolWindow.show { if (content.manager != null) manager.setSelectedContent(content, false) }
+                }
+            }
+        }
     }
 
     companion object {

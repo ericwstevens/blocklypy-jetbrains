@@ -146,6 +146,14 @@ class WebviewPanel(
         runScript("window.__jbWebviewReceive(${WebviewHtml.scriptSafeJson(message.toString())});")
     }
 
+    /**
+     * Host → page with a JavaScript expression that evaluates to the message, for values JSON cannot carry
+     * (`NaN` in Datalog rows). The caller must build [jsExpression] from trusted, script-safe parts.
+     */
+    fun postMessageScript(jsExpression: String) {
+        runScript("window.__jbWebviewReceive($jsExpression);")
+    }
+
     /** Host → page from a JSON text. */
     fun postMessage(json: String) = postMessage(Json.parseToJsonElement(json))
 

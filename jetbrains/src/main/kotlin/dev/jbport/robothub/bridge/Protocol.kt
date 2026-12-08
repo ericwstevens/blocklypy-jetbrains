@@ -79,6 +79,49 @@ data class ConvertResult(
 data class ImportGraph(val svg: String, val dot: String?, val modules: List<ModuleRef>)
 data class ModuleRef(val name: String, val path: String)
 
+/** `plot.get` result: column specs (`columns[0]` = "timestamp") and rows; `null` = missing value. */
+data class PlotSnapshot(val columns: List<String>, val rows: List<List<Double?>>)
+
+/** `{hubType, label}` of `autodetect` (`hubType` is the id passed to `autodetect.createTemplate`). */
+data class HubTypeRef(val hubType: String, val label: String) {
+    companion object {
+        fun parse(e: JsonElement?): HubTypeRef? {
+            val o = e as? JsonObject ?: return null
+            val id = o.str("hubType") ?: return null
+            return HubTypeRef(id, o.str("label") ?: id)
+        }
+    }
+}
+
+/**
+ * `autodetect` result. [devices] stay raw (upstream `DeviceObjectType`; passed back to `autodetect.createTemplate`
+ * unchanged); [sizing] is the AutoDetectWebview `initialize` payload without `command`, or null when the page is
+ * not shown.
+ */
+data class AutodetectResult(
+    val hubName: String?,
+    val hubType: HubTypeRef?,
+    val devices: JsonArray,
+    val sizing: JsonObject?,
+    val hubTypes: List<HubTypeRef>,
+) {
+    companion object {
+        fun parse(e: JsonElement?): AutodetectResult {
+            val o = e.asObject()
+            return AutodetectResult(
+                hubName = o.str("hubName"),
+                hubType = HubTypeRef.parse(o["hubType"]),
+                devices = o["devices"] as? JsonArray ?: JsonArray(emptyList()),
+                sizing = o["sizing"] as? JsonObject,
+                hubTypes = (o["hubTypes"] as? JsonArray)?.mapNotNull { HubTypeRef.parse(it) } ?: emptyList(),
+            )
+        }
+    }
+}
+
+/** `autodetect.createTemplate` result: the written file ([path], null without `targetDir`) and the code. */
+data class TemplateResult(val path: String?, val code: String)
+
 /** HubOS program slot (`slots.list`). */
 data class SlotInfo(val slot: Int, val name: String?, val size: Int?, val used: Boolean)
 
@@ -109,6 +152,8 @@ sealed class BridgeEvent {
         val rows: List<List<Double?>>?,
         val row: List<Double?>?,
     ) : BridgeEvent()
+    /** `plot.export` wrote [path] ([streaming]: rows are still appended; a final event with false follows). */
+    data class DatalogFile(override val deviceId: String?, val path: String, val streaming: Boolean, val rows: Int?) : BridgeEvent()
     data class Log(override val deviceId: String?, val message: String, val file: String?, val line: Int?) : BridgeEvent() {
         val isClear get() = message == "\u001bc"
     }
@@ -148,6 +193,8 @@ sealed class BridgeEvent {
                     (p["rows"] as? JsonArray)?.map { numbers(it) },
                     (p["row"] as? JsonArray)?.let { numbers(it) },
                 )
+                "datalogFile" -> p.str("path")?.let { DatalogFile(dev, it, p.bool("streaming") ?: false, p.int("rows")) }
+                    ?: Unknown(dev, method, params)
                 "log" -> Log(dev, p.str("message") ?: "", p.str("file"), p.int("line"))
                 "diagnostic" -> Diagnostic(
                     dev,
@@ -317,6 +364,37 @@ class BridgeApi(val connection: RpcConnection) {
             ModuleRef(o.str("name") ?: "", o.str("path") ?: return@mapNotNull null)
         } ?: emptyList()
         return ImportGraph(r.str("svg") ?: "", r.str("dot"), modules)
+    }
+
+    /** Current datalog (`plot.get`, ≤ 10000 rows). */
+    suspend fun plotGet(): PlotSnapshot {
+        val r = connection.request("plot.get", JsonObject(emptyMap())).asObject()
+        return PlotSnapshot(
+            (r["columns"] as? JsonArray)?.map { (it as? JsonPrimitive)?.contentOrNull ?: "" } ?: emptyList(),
+            (r["rows"] as? JsonArray)?.map { row -> (row as? JsonArray)?.map { (it as? JsonPrimitive)?.doubleOrNull } ?: emptyList() }
+                ?: emptyList(),
+        )
+    }
+
+    /** Upstream *Clear datalog*: the bridge answers with a reset `plot start` notification. */
+    suspend fun plotClear() {
+        connection.request("plot.clear", JsonObject(emptyMap()))
+    }
+
+    /** Writes `<folder>/datalog-<date>-<time>.csv`; null when there is no data. `datalogFile` notifications follow. */
+    suspend fun plotExport(folder: String?): String? {
+        val r = connection.request("plot.export", buildJsonObject { folder?.let { put("folder", it) } }, 60_000).asObject()
+        return r.str("path")
+    }
+
+    /** Runs device detection on a connected Pybricks hub (≤ 10 s in the hub REPL); empty result otherwise. */
+    suspend fun autodetect(timeoutMs: Long = 30_000): AutodetectResult =
+        AutodetectResult.parse(connection.request("autodetect", JsonObject(emptyMap()), timeoutMs))
+
+    /** [params] as in docs/rpc-protocol.md (`hubType`, `devices`, `wheelDiameter`, `axleTrack`, `targetDir`, `filename`). */
+    suspend fun autodetectCreateTemplate(params: JsonObject): TemplateResult {
+        val r = connection.request("autodetect.createTemplate", params, 60_000).asObject()
+        return TemplateResult(r.str("path"), r.str("code") ?: "")
     }
 
     /** Full setting keys; [JsonNull] resets to default. */

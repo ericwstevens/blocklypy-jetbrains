@@ -6,6 +6,11 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- Datalog tab in the LEGO Hub tool window: live chart of a program's `plot:`
+  lines (missing values show as gaps), Clear, line/bar toggle and *Export
+  CSV…* with an *Open CSV* balloon. *Detect Hub and Create Program…* (Tools
+  menu and LEGO Hub toolbar) detects the devices on the connected hub, asks
+  for the robot's wheel size and writes a Pybricks starter file.
 - Bridge: datalog and device autodetect for the IDE. `plot.get`/`plot.clear`
   and `plot.export` (upstream *Open Data Log CSV*: writes
   `datalog-<date>-<time>.csv` and keeps appending while the plot runs, announced

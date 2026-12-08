@@ -95,6 +95,38 @@ class MockBridgeIntegrationTest {
         }
     }
 
+    /** Datalog (`plot.get` with a missing value → NaN in the page message) and autodetect → template file. */
+    @Test
+    fun mockPlotAndAutodetect() = session("1") { api, events ->
+        assumeTrue("bridge has no plot.get/autodetect yet", "plot.get" in methods && "autodetect" in methods)
+        val dir = kotlin.io.path.createTempDirectory("jbport-datalog").toFile()
+        try {
+            val program = File(dir, "plot.py").apply {
+                writeText("print(\"plot: start temperature, humidity\")\nprint(\"plot: 22.5, 45\")\nprint('plot: temperature: 23.0')\nprint(\"plot: 24, 47\")\n")
+            }
+            api.compileAndRun(program.path, documents = emptyList())
+            waitFor(events) { it is BridgeEvent.ProgramState && it.state in setOf("finished", "error") }
+            delay(300)
+            val snapshot = api.plotGet()
+            assertEquals(listOf("timestamp", "temperature", "humidity"), snapshot.columns)
+            assertTrue("a missing value in ${snapshot.rows}", snapshot.rows.any { r -> r.any { it == null } })
+            assertTrue(dev.jbport.robothub.datalog.PlotMessages.setHeaders(snapshot).contains("NaN"))
+            assertTrue(events.any { it is BridgeEvent.Plot && it.kind == "data" })
+
+            val detected = api.autodetect()
+            val step = dev.jbport.robothub.autodetect.AutodetectFlow.firstStep(detected)
+            assertTrue("step $step", step is dev.jbport.robothub.autodetect.AutodetectStep.ShowSizingPage)
+            val params = dev.jbport.robothub.autodetect.AutodetectFlow.templateParams(
+                detected.hubType?.hubType, detected.devices, dev.jbport.robothub.autodetect.SizingAnswer.Submit(62.4, 120.0), dir.path,
+            )
+            val created = api.autodetectCreateTemplate(params)
+            assertEquals(File(dir, "main.py").path, created.path)
+            assertTrue(File(created.path!!).readText().contains("wheel_diameter=62.4, axle_track=120"))
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
     private var methods: List<String> = emptyList()
 
     private fun session(mock: String, block: suspend (BridgeApi, List<BridgeEvent>) -> Unit) {
