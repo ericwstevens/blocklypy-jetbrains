@@ -21,6 +21,11 @@ import { HUBOS_SPIKE_SLOTS } from '../src/spike';
 import { createTemplate, runAutodetect } from './autodetect';
 import { analyzeImports, convertLegoFile } from './convert';
 import { plotClear, plotExport, PlotExportParams, plotSnapshot } from './datalog';
+import {
+    deviceNotificationFields,
+    setDeviceNotificationFilter,
+    updateDeviceNotifications,
+} from './device-notifications';
 import { bridgeEvents, log } from './log';
 import { logDebug } from './overrides/debug-channel';
 import { RpcConnection, RpcError } from './rpc-connection';
@@ -38,7 +43,10 @@ import {
     ConnectionStateValue,
     ConvertParams,
     DeviceInfo,
+    DeviceNotificationsFieldsResult,
+    DeviceNotificationsSetFilterParams,
     ErrorCodes,
+    ForwardedCommands,
     FsReadResult,
     InitializeParams,
     InputWriteParams,
@@ -112,7 +120,15 @@ export const IMPLEMENTED_METHODS: string[] = [
     Methods.PlotGet,
     Methods.PlotClear,
     Methods.PlotExport,
+    Methods.DeviceNotificationsFields,
+    Methods.DeviceNotificationsSetFilter,
 ];
+
+/** setting whose change re-arms device notifications (upstream HubOS client's Config.onChanged) */
+const FEATURE_FLAGS_KEY = 'blocklypy-vscode.feature-flags';
+
+const isPlainObject = (v: unknown): v is Record<string, unknown> =>
+    typeof v === 'object' && v !== null && !Array.isArray(v);
 
 const DEVICE_FOUND_THROTTLE_MS = 2000;
 const DISCONNECT_TIMEOUT_MS = 5000;
@@ -182,6 +198,10 @@ export class BridgeServer {
     private scanTimer: NodeJS.Timeout | undefined;
     private lostTimer: NodeJS.Timeout | undefined;
     private cleanupPromise: Promise<void> | undefined;
+    /** forwarded commands raised in the current tick (coalesced into one notification each) */
+    private readonly pendingCommands = new Set<string>();
+    /** >0 while deviceNotifications.setFilter runs: its own re-arm must not re-prompt */
+    private suppressCommands = 0;
 
     constructor(
         input: Readable,
@@ -286,6 +306,7 @@ export class BridgeServer {
             });
             this.checkLostDevices();
         });
+        on('command', (command: string) => this.forwardCommand(command));
         // 'hubOutput' duplicates client.onStdout and 'message' duplicates ui.message: not forwarded
 
         const subs = [
@@ -300,6 +321,25 @@ export class BridgeServer {
 
         this.lostTimer = setInterval(() => this.checkLostDevices(), this.opts.deviceLostPollMs ?? 3000);
         this.lostTimer.unref?.();
+    }
+
+    /**
+     * Upstream vscode.commands.executeCommand(<forwarded id>) → `command` notification.
+     * Upstream often raises the same command twice in one go (the device-notification
+     * hook and the HubOS client both prompt), so repeats within a tick are merged.
+     */
+    private forwardCommand(command: string) {
+        if (!Object.values(ForwardedCommands).includes(command)) return;
+        if (this.suppressCommands > 0) {
+            log('debug', `command ${command} suppressed (setFilter in progress)`);
+            return;
+        }
+        if (this.pendingCommands.has(command)) return;
+        this.pendingCommands.add(command);
+        setImmediate(() => {
+            this.pendingCommands.delete(command);
+            if (!this.shuttingDown) this.notify(Notifications.Command, { command });
+        });
     }
 
     private handleDevice(m: DeviceMetadata, layer: BaseLayer) {
@@ -515,8 +555,19 @@ export class BridgeServer {
             return {};
         });
         handle(Methods.PlotExport, (p: PlotExportParams) => this.plotExport(p));
-        handle(Methods.SettingsUpdate, (p: SettingsUpdateParams) => {
-            this.applySettings(p.settings);
+        handle(Methods.DeviceNotificationsFields, () => this.deviceNotificationsFields());
+        handle(Methods.DeviceNotificationsSetFilter, (p: DeviceNotificationsSetFilterParams) =>
+            this.deviceNotificationsSetFilter(p),
+        );
+        handle(Methods.SettingsUpdate, async (p: SettingsUpdateParams) => {
+            const flagsBefore = JSON.stringify(settings.get(FEATURE_FLAGS_KEY));
+            this.applySettings(p?.settings);
+            // upstream re-arms device notifications when the feature flags change
+            // (HubOS client's Config.onChanged; Config.handleUpdate is not wired in the bridge)
+            if (JSON.stringify(settings.get(FEATURE_FLAGS_KEY)) !== flagsBefore && ConnectionManager.client?.connected)
+                await updateDeviceNotifications().catch((e: unknown) =>
+                    log('warn', 'updateDeviceNotifications:', errMessage(e)),
+                );
             return {};
         });
         for (const m of Object.values(Methods)) {
@@ -531,7 +582,10 @@ export class BridgeServer {
         for (const [k, v] of Object.entries(values)) {
             const def = settings.getDefault(k);
             // null resets to the package.json default
-            settings.set(k, v === null ? (def === undefined ? undefined : structuredClone(def)) : v);
+            if (v === null) settings.set(k, def === undefined ? undefined : structuredClone(def));
+            // object settings (feature-flags) merge over their default, as VS Code's get() does
+            else if (isPlainObject(v) && isPlainObject(def)) settings.set(k, { ...structuredClone(def), ...v });
+            else settings.set(k, v);
         }
     }
 
@@ -781,6 +835,26 @@ export class BridgeServer {
         } catch (e) {
             if (!client.connected) throw new RpcError(ErrorCodes.NotConnected, 'no hub connected');
             throw new RpcError(ErrorCodes.RunError, errMessage(e));
+        }
+        return {};
+    }
+
+    // ------------------------------------------------------------ device notifications
+    // Upstream PromptDeviceNotificationPlotFilter without its multi-select QuickPick:
+    // the IDE asks (on `command` promptDeviceNotificationPlotFilter or a user action).
+
+    private deviceNotificationsFields(): DeviceNotificationsFieldsResult {
+        this.requireClient();
+        return deviceNotificationFields();
+    }
+
+    private async deviceNotificationsSetFilter(p: DeviceNotificationsSetFilterParams | undefined) {
+        if (typeof p?.filter !== 'string') throw new RpcError(ErrorCodes.InvalidParams, 'filter must be a string');
+        this.suppressCommands++;
+        try {
+            await setDeviceNotificationFilter(p.filter);
+        } finally {
+            this.suppressCommands--;
         }
         return {};
     }

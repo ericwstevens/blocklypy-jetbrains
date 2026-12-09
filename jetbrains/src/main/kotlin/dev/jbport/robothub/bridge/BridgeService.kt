@@ -130,12 +130,20 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
             if (state.value !is BridgeState.Stopped) restart()
             return
         }
-        val changed = WireSettings.diff(old, new)
+        val changed = WireSettings.diff(old, new).toMutableMap()
         val running = state.value as? BridgeState.Running ?: return
-        if (changed.isEmpty()) return
+        // A new plot filter goes through deviceNotifications.setFilter, which also re-arms notifications and resets the plot.
+        val newFilter = if (WireSettings.DEVICE_NOTIFICATION_PLOT_FILTER in changed && SET_FILTER_METHOD in running.info.methods) {
+            changed.remove(WireSettings.DEVICE_NOTIFICATION_PLOT_FILTER)
+            new.deviceNotificationPlotFilter.trim()
+        } else {
+            null
+        }
+        if (changed.isEmpty() && newFilter == null) return
         cs.launch(Dispatchers.IO) {
             try {
-                running.api.updateSettings(changed)
+                if (changed.isNotEmpty()) running.api.updateSettings(changed)
+                newFilter?.let { running.api.deviceNotificationsSetFilter(it) }
             } catch (e: RpcException) {
                 thisLogger().warn("Robot Hub: settings.update failed: $e")
             }
@@ -337,6 +345,7 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
 
     companion object {
         const val NOTIFICATION_GROUP = "Robot Hub"
+        private const val SET_FILTER_METHOD = "deviceNotifications.setFilter"
         private const val INITIAL_BACKOFF_MS = 1_000L
         private const val MAX_BACKOFF_MS = 30_000L
         private const val STABLE_MS = 60_000L

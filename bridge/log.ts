@@ -40,6 +40,8 @@ export function log(level: LogLevel, ...args: unknown[]) {
  * - 'status'     ({ show, text?, tooltip? } | { message })               status bar
  * - 'refresh'    ()                                                       tree refresh
  * - 'message'    ({ level, message })                                     notifications
+ * - 'command'    (command: string)                                        forwarded upstream command
+ *                (a ForwardedCommands value, see bridge/rpc-protocol.ts)
  */
 export const bridgeEvents = new EventEmitter();
 bridgeEvents.setMaxListeners(50);

@@ -122,6 +122,24 @@ data class AutodetectResult(
 /** `autodetect.createTemplate` result: the written file ([path], null without `targetDir`) and the code. */
 data class TemplateResult(val path: String?, val code: String)
 
+/** One `deviceNotifications.fields` item (upstream QuickPick item): [group] separator, [key] label, [label] filter token. */
+data class DeviceNotificationField(val group: String, val key: String, val label: String, val checked: Boolean)
+
+/** `deviceNotifications.fields` result: the current filter and the fields of the last device-notification packet. */
+data class DeviceNotificationFields(val filter: String, val fields: List<DeviceNotificationField>) {
+    companion object {
+        fun parse(e: JsonElement?): DeviceNotificationFields {
+            val o = e.asObject()
+            val fields = (o["fields"] as? JsonArray)?.mapNotNull { f ->
+                val fo = f as? JsonObject ?: return@mapNotNull null
+                val label = fo.str("label") ?: return@mapNotNull null
+                DeviceNotificationField(fo.str("group") ?: "", fo.str("key") ?: label, label, fo.bool("checked") ?: false)
+            } ?: emptyList()
+            return DeviceNotificationFields(o.str("filter") ?: "", fields)
+        }
+    }
+}
+
 /** HubOS program slot (`slots.list`). */
 data class SlotInfo(val slot: Int, val name: String?, val size: Int?, val used: Boolean)
 
@@ -170,11 +188,14 @@ sealed class BridgeEvent {
         val message: String?,
         val increment: Double?,
     ) : BridgeEvent()
+    /** Upstream ran a command the IDE implements (`command` notification), e.g. [PROMPT_DEVICE_NOTIFICATION_PLOT_FILTER]. */
+    data class Command(override val deviceId: String?, val command: String) : BridgeEvent()
     data class Unknown(override val deviceId: String?, val method: String, val params: JsonElement?) : BridgeEvent()
 
     companion object {
         const val MODE_PROGRAM = "program"
         const val MODE_REPL = "repl"
+        const val PROMPT_DEVICE_NOTIFICATION_PLOT_FILTER = "promptDeviceNotificationPlotFilter"
 
         fun parse(method: String, params: JsonElement?): BridgeEvent {
             val p = params.asObject()
@@ -200,6 +221,7 @@ sealed class BridgeEvent {
                     dev,
                     (p["diagnostic"] as? JsonObject)?.let { DiagnosticInfo(it.str("file") ?: "", it.int("line"), it.str("message") ?: "") },
                 )
+                "command" -> p.str("command")?.let { Command(dev, it) } ?: Unknown(dev, method, params)
                 "status" -> Status(dev, p.bool("show"), p.str("text"), p.str("tooltip"), p.str("message"))
                 "refresh" -> Refresh(dev, p.bool("staleCheck") ?: false, p.bool("statusOnly") ?: false)
                 "ui.progress" -> Progress(
@@ -395,6 +417,15 @@ class BridgeApi(val connection: RpcConnection) {
     suspend fun autodetectCreateTemplate(params: JsonObject): TemplateResult {
         val r = connection.request("autodetect.createTemplate", params, 60_000).asObject()
         return TemplateResult(r.str("path"), r.str("code") ?: "")
+    }
+
+    /** Upstream plot-filter QuickPick items; fails with NotConnected (-32011) without a hub. */
+    suspend fun deviceNotificationsFields(): DeviceNotificationFields =
+        DeviceNotificationFields.parse(connection.request("deviceNotifications.fields", JsonObject(emptyMap())))
+
+    /** Stores the filter (labels joined with ", "), re-arms device notifications and resets the plot if it changed. */
+    suspend fun deviceNotificationsSetFilter(filter: String) {
+        connection.request("deviceNotifications.setFilter", buildJsonObject { put("filter", filter) })
     }
 
     /** Full setting keys; [JsonNull] resets to default. */

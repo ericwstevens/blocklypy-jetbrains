@@ -5,6 +5,7 @@
 // IDE-side.
 import { setState, onStateChange, StateProp } from '../src/logic/state';
 import { clearStdOutDataHelpers } from '../src/logic/stdout-helper';
+import { setLastDeviceNotificationPayloads } from '../src/user-hooks/device-notification-hook';
 
 let registered = false;
 
@@ -21,6 +22,8 @@ export function registerBridgeStateSagas() {
                 // tracebacks, plot lines); otherwise the error parser starts out
                 // "inside a traceback" and warns on the first line of output
                 if (event.value) clearStdOutDataHelpers();
+                // upstream: device-notification fields are re-learned per run
+                setLastDeviceNotificationPayloads(undefined);
                 break;
         }
     });

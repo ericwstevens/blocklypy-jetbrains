@@ -96,6 +96,8 @@ export const Methods = {
     PlotGet: 'plot.get',
     PlotClear: 'plot.clear',
     PlotExport: 'plot.export',
+    DeviceNotificationsFields: 'deviceNotifications.fields',
+    DeviceNotificationsSetFilter: 'deviceNotifications.setFilter',
     SettingsUpdate: 'settings.update',
 } as const;
 export type MethodName = (typeof Methods)[keyof typeof Methods];
@@ -121,6 +123,8 @@ export const Notifications = {
     Status: 'status',
     Refresh: 'refresh',
     Progress: 'ui.progress',
+    /** upstream code ran a command the IDE implements (`command` ∈ ForwardedCommands) */
+    Command: 'command',
 } as const;
 export type NotificationName = (typeof Notifications)[keyof typeof Notifications];
 
@@ -322,6 +326,40 @@ export type {
 
 export interface SettingsUpdateParams {
     settings: Record<string, unknown>;
+}
+
+/** One numeric field of the last device notification (upstream filter QuickPick item). */
+export interface DeviceNotificationField {
+    /** QuickPick separator, e.g. "ImuValues", "Motor[A]" */
+    group: string;
+    /** payload key, e.g. "yaw" (the QuickPick item's label) */
+    key: string;
+    /** filter token, e.g. "ImuValues.yaw" (the QuickPick item's description) */
+    label: string;
+    /** the current filter contains `label` */
+    checked: boolean;
+}
+export interface DeviceNotificationsFieldsResult {
+    /** current `device-notification-plot-filter` ("" when unset) */
+    filter: string;
+    /** empty when no device notification has arrived yet */
+    fields: DeviceNotificationField[];
+}
+export interface DeviceNotificationsSetFilterParams {
+    /** comma-separated labels, e.g. "ImuValues.yaw, Motor[A].speed" ("" = none) */
+    filter: string;
+}
+
+/**
+ * Upstream command ids (vscode.commands.executeCommand) that the bridge forwards
+ * to the IDE as a `command` notification: upstream id → `command` value.
+ */
+export const ForwardedCommands: Record<string, string> = {
+    'blocklypy-vscode.promptDeviceNotificationPlotFilter': 'promptDeviceNotificationPlotFilter',
+};
+export interface CommandNotificationParams extends DeviceScoped {
+    /** one of the ForwardedCommands values */
+    command: string;
 }
 
 // ---------------------------------------------------------------- bridge → IDE notification params

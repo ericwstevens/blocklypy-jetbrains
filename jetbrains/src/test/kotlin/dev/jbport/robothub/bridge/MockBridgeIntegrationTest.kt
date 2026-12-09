@@ -127,6 +127,20 @@ class MockBridgeIntegrationTest {
         }
     }
 
+    /** `deviceNotifications.*` on the mock (no packets yet → `fields: []`), the feature flags and the filter round trip. */
+    @Test
+    fun mockDeviceNotifications() = session("1") { api, _ ->
+        assumeTrue("bridge has no deviceNotifications.* yet", "deviceNotifications.fields" in methods)
+        val state = dev.jbport.robothub.settings.HubSettingsState(plotDeviceNotification = true, logDeviceNotification = true)
+        api.updateSettings(mapOf(dev.jbport.robothub.settings.WireSettings.FEATURE_FLAGS to dev.jbport.robothub.settings.WireSettings.featureFlags(state)))
+        val empty = api.deviceNotificationsFields()
+        assertEquals(emptyList<DeviceNotificationField>(), empty.fields)
+        api.deviceNotificationsSetFilter("ImuValues.yaw, Motor[A].speed")
+        assertEquals("ImuValues.yaw, Motor[A].speed", api.deviceNotificationsFields().filter)
+        api.deviceNotificationsSetFilter("")
+        assertEquals("", api.deviceNotificationsFields().filter)
+    }
+
     private var methods: List<String> = emptyList()
 
     private fun session(mock: String, block: suspend (BridgeApi, List<BridgeEvent>) -> Unit) {

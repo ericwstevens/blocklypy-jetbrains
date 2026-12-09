@@ -806,6 +806,7 @@
     "compile": "webpack",
     "build:bridge": "webpack --config webpack.bridge.js",
     "test:bridge": "jest bridge",
+    "templates:snippets": "node tools/snippets-to-live-templates.js",
     "e2e:bridge": "node dist/rpc-e2e.js --mock --repl",
     "compile-dev": "rm -rf dist && NODE_ENV=development webpack",
     "watch": "NODE_ENV=development webpack --watch --config-node-env development --devtool source-map",

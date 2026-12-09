@@ -26,7 +26,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"workspaceRoots":["/proj"],"settings":{"blocklypy-vscode.autoconnect-last-device":false},"clientInfo":{"name":"PyCharm","version":"2026.3"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update","convert","analyzeImports","autodetect","autodetect.createTemplate","plot.get","plot.clear","plot.export"],"layers":["ble","usb"]}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update","convert","analyzeImports","autodetect","autodetect.createTemplate","plot.get","plot.clear","plot.export","deviceNotifications.fields","deviceNotifications.setFilter"],"layers":["ble","usb"]}}}
 ```
 
 ## 3. Error codes
@@ -70,7 +70,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | `compileAndRun` | `{file, slot?, documents?: [{path, text}]}` | `{deviceId, file, filename, slot, size}` once the program **started** | ✓ |
 | `start` | `{slot?}` | `{}` | ✓ |
 | `stop` | `{}` | `{}` | ✓ |
-| `settings.update` | `{settings: {key: value}}` (full keys, `null` = reset to default) | `{}` | ✓ |
+| `settings.update` | `{settings: {key: value}}` (full keys, `null` = reset to default; object values merge over the default, see §4 Device notifications) | `{}` | ✓ |
 | `slots.list` | `{}` | `{slots: [{slot, name: string\|null, size: number\|null, used: boolean}]}` (20 entries, slot 0..19) | ✓ |
 | `slots.move` | `{from, to}` (0..19, different) | `{}` | ✓ |
 | `slots.clear` | `{slot}` **or** `{all: true}` (exactly one) | `{}` | ✓ |
@@ -85,6 +85,8 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | `plot.get` | `{}` | `{columns: string[], rows: (number\|null)[][]}` (below) | ✓ |
 | `plot.clear` | `{}` | `{}` | ✓ |
 | `plot.export` | `{folder?, path?}` | `{path: string\|null}` (below) | ✓ |
+| `deviceNotifications.fields` | `{}` | `{filter: string, fields: [{group, key, label, checked: boolean}]}` (below) | ✓ |
+| `deviceNotifications.setFilter` | `{filter: string}` | `{}` (below) | ✓ |
 
 `DeviceInfo` = `{deviceId, name, deviceType ("pybricks-ble", "hubos-usb", "mock", …), os ("pybricks"|"hubos"|"mock"), rssi: number|null, layer ("ble"|"usb"|"mock")}`. `deviceId` is stable per hub name and type (e.g. `"pybricks-ble:Ruby-v1"`) and is what the IDE should remember for auto-connect.
 
@@ -136,7 +138,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 ← {"jsonrpc":"2.0","id":15,"result":{"svg":"<?xml …?>\n<svg …>…</svg>\n","dot":"digraph { … }","modules":[{"name":"__main__","path":"/proj/main.py"},{"name":"helper","path":"/proj/helper.py"}]}}
 ```
 
-**Datalog (`plot` notifications, `plot.*`).** Upstream `plotManager` (`src/plot/plot.ts`) parses `plot:` lines of the program output (feature flag `plot-data-from-stdout`, on by default; if the IDE sends `blocklypy-vscode.feature-flags` it must include it) and HubOS device notifications. The IDE hosts the unchanged DatalogWebview and forwards 1:1:
+**Datalog (`plot` notifications, `plot.*`).** Upstream `plotManager` (`src/plot/plot.ts`) parses `plot:` lines of the program output (feature flag `plot-data-from-stdout`, on by default) and HubOS device notifications. The IDE hosts the unchanged DatalogWebview and forwards 1:1:
 - `plot {kind:"start", columns, rows}` → post `{command:"setHeaders", cols: columns, rows}` (no `chartType` key: keeps the mode). Sent when a program starts (reset: `columns:["timestamp"]`, `rows:[]`), on `plot: start …`, when new columns appear, and on `plot.clear`. Upstream also focuses the Datalog view when `columns.length > 1`. `columns[0]` is always `"timestamp"` (seconds since the plot started); specs may carry `axis:`/`range:` suffixes the page parses.
 - `plot {kind:"data", row}` → post `{command:"addData", row}` (same length as the last `columns`).
 - **Missing values are `null`** (upstream `NaN`, which JSON cannot carry; e.g. a `plot: temperature: 23` line flushed without the other columns). The page turns rows into `Float64Array`s, where `null` becomes `0` but `NaN` a gap, so the host must map `null` → `NaN` in `rows`/`row` before posting.
@@ -145,6 +147,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 - `plot.export {folder?, path?}` = upstream *Open Data Log CSV*. No data → `{path: null}` (upstream "No plot data available."; nothing written). Otherwise writes `<folder>/datalog-YYYYMMDD-HHMMSS.csv` (local time; `folder` defaults to upstream's: first workspace root, else the OS temp dir; `path` overrides the whole name): header `timestamp,<columns>`, every row so far, `\n` line ends, empty cell for a missing value. If the plot is still running, each new row is appended until upstream closes the file (`plot: end`, the next program start, `plot.clear`, a new export). Upstream then opens the file in an editor: the IDE does that on `datalogFile`. Write failure → `InternalError`.
 - Notification `datalogFile {path, streaming, rows}`: after the export wrote the file (`streaming: true` while rows are still appended) and once more with `streaming: false` when appending stops (refresh the editor). `rows` = data rows in the file.
 - Upstream does **not** autosave without the command; neither does the bridge.
+- `plot-data-from-stdout` is on by default; a partial `feature-flags` object leaves it on (object settings merge over their default, §4 Device notifications).
 
 ```json
 ← {"jsonrpc":"2.0","method":"plot","params":{"deviceId":"pybricks-ble:Ruby-v1","kind":"start","columns":["timestamp","voltage","sine","cosine"],"rows":[]}}
@@ -167,6 +170,23 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 ← {"jsonrpc":"2.0","id":17,"result":{"hubName":"Ruby-v1","hubType":{"hubType":"PrimeHub","label":"SPIKE Prime Hub"},"devices":[{"port":"A","variable":"motor_a","init":"Motor(Port.A)","description":"SPIKE Prime Medium Motor","portType":48,"isMotor":true},…],"sizing":{"hubType":"SPIKE Prime Hub","wheelDiameter":56,"axleTrack":104,"wheelPorts":"AB","devices":[{"port":"A","description":"SPIKE Prime Medium Motor"},…]},"hubTypes":[{"hubType":"EssentialHub","label":"SPIKE Essential Hub"},…]}}
 → {"jsonrpc":"2.0","id":18,"method":"autodetect.createTemplate","params":{"wheelDiameter":62.4,"axleTrack":120,"targetDir":"/proj"}}
 ← {"jsonrpc":"2.0","id":18,"result":{"path":"/proj/main.py","code":"\"\"\"\nmain.py\n\nAuthor: …\nDate: 2026-12-08\n…robot = DriveBase(motor_a, motor_b, wheel_diameter=62.4, axle_track=120) # DriveBase based on detected motors\n…"}}
+```
+
+**Device notifications (`deviceNotifications.*`, `command`, feature flags).** Upstream's device-notification hook (`src/user-hooks/device-notification-hook.ts`) runs in the bridge; its plot-filter prompt (`PromptDeviceNotificationPlotFilter`, a multi-select QuickPick) is split so the IDE shows the picker.
+- **Feature flags.** `settings.update` / `initialize` `settings` key `blocklypy-vscode.feature-flags` takes an object of booleans. The IDE may send `log-device-notification`, `plot-device-notification`, `log-tunnel-notification` (and the existing `autostart-on-magicheader`, `plot-data-from-stdout`, `autoconnect-first-usb-device`, `pybricks-application-interface-for-pybricks-protocol`); unknown keys are stored and ignored. Object values **merge over the package.json default** (`{autostart-on-magicheader: true, plot-data-from-stdout: true}`), as VS Code's `get()` does: an omitted flag keeps its default, send `false` to turn one off; each update replaces the previous object (it is not merged with earlier updates). `null` resets to the default. When the effective flags change and a hub is connected, the bridge runs upstream `updateDeviceNotifications()` (upstream re-arms on its feature-flag config change): with `log-` or `plot-device-notification` on, HubOS hubs get their periodic device notifications enabled, and an empty filter raises the prompt (`command` below). The flags are read per notification, so turning `plot-device-notification` off stops plotting at once (upstream does not send "interval 0" to the hub).
+- `deviceNotifications.fields {}` → `{filter, fields}`: `filter` = current `blocklypy-vscode.device-notification-plot-filter` (`""` when unset); `fields` = upstream's QuickPick items from the last device-notification packet, in order: for each payload, each **numeric** key except `type`/`port`: `group` (separator, e.g. `"ImuValues"`, `"Motor[A]"`), `key` (item label, e.g. `"yaw"`), `label` (the filter token = item description, e.g. `"Motor[A].speed"`), `checked` (`filter` contains `label`, upstream substring test). No hub → `NotConnected`; no packet yet (upstream forgets the last packet on connect and when a program starts or stops) → `fields: []` (upstream: "No device notifications received yet from the connected device."; the IDE shows it).
+- `deviceNotifications.setFilter {filter}` → `{}`: what upstream does after the pick. `filter` = the picked `label`s joined with `", "` (`""` = none). If it differs from the current filter, the bridge stores it in the same setting `settings.update` writes, runs `updateDeviceNotifications()` and resets the plot (`plot {kind:"start"}` reset, like `plot.clear`); an unchanged filter does nothing (upstream). Never raises the prompt itself, so `""` does not loop. Works without a hub. Non-string `filter` → `InvalidParams`.
+- Notification `command {command}`: upstream code ran a command the IDE implements (`vscode.commands.executeCommand`). Allowed values (`ForwardedCommands` in `bridge/rpc-protocol.ts`; new ones may be added, the IDE ignores unknown values): `"promptDeviceNotificationPlotFilter"` → the IDE calls `deviceNotifications.fields`, shows a multi-select picker (or the "no notifications yet" message) and answers with `deviceNotifications.setFilter` (or nothing on cancel). Sent when `updateDeviceNotifications()` runs with `log-`/`plot-device-notification` on and an empty filter: on a feature-flag change (above) and when a HubOS hub connects. Repeats within one event-loop turn are merged (upstream raises it twice on HubOS). Other upstream commands are ignored (debug log).
+
+```json
+→ {"jsonrpc":"2.0","id":19,"method":"settings.update","params":{"settings":{"blocklypy-vscode.feature-flags":{"log-device-notification":true,"plot-device-notification":true,"log-tunnel-notification":false}}}}
+← {"jsonrpc":"2.0","method":"command","params":{"deviceId":"hubos-usb:SPIKE","command":"promptDeviceNotificationPlotFilter"}}
+← {"jsonrpc":"2.0","id":19,"result":{}}
+→ {"jsonrpc":"2.0","id":20,"method":"deviceNotifications.fields","params":{}}
+← {"jsonrpc":"2.0","id":20,"result":{"filter":"","fields":[{"group":"Battery","key":"batteryLevel","label":"Battery.batteryLevel","checked":false},{"group":"ImuValues","key":"yaw","label":"ImuValues.yaw","checked":false},…,{"group":"Motor[A]","key":"speed","label":"Motor[A].speed","checked":false},…]}}
+→ {"jsonrpc":"2.0","id":21,"method":"deviceNotifications.setFilter","params":{"filter":"ImuValues.yaw, Motor[A].speed"}}
+← {"jsonrpc":"2.0","method":"plot","params":{"deviceId":"hubos-usb:SPIKE","kind":"start","columns":["timestamp"],"rows":[]}}
+← {"jsonrpc":"2.0","id":21,"result":{}}
 ```
 
 **`compileAndRun` and unsaved buffers.** The bridge never writes user files.
@@ -209,6 +229,7 @@ Every notification has `deviceId`: the connected (or affected) hub's id, or `nul
 | `status` | `show?, text?, tooltip?` or `message` | Status-bar item / transient status message. |
 | `refresh` | `staleCheck, statusOnly` | Upstream "refresh devices tree" hint; the IDE may re-query. |
 | `ui.progress` | `progressId, kind: "begin"\|"report"\|"end", title?, cancellable?, message?, increment?` | `withProgress` lifecycle; `increment` is percent since last report. Every `begin` gets an `end`. |
+| `command` | `command: "promptDeviceNotificationPlotFilter"` (more values may follow; ignore unknown ones) | Upstream ran a command the IDE implements (§4 Device notifications). |
 
 ```json
 ← {"jsonrpc":"2.0","method":"stdout","params":{"deviceId":"pybricks-ble:Ruby-v1","text":"hello 1\n"}}
@@ -259,5 +280,5 @@ The bridge waits without a timeout for UI requests (the user may take time). If 
 ## 8. Testing
 
 - `npm run test:bridge`: Jest, in-memory streams + mock hub (`bridge/test/rpc-server.test.ts`).
-- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback), and with `--repl` the REPL (`1+1`, battery voltage) and stdin (`tools/hw-tests/echo-input.py`) steps. REPL/stdin Jest tests: `bridge/test/rpc-repl.test.ts` (the mock REPL evaluates arithmetic, `print(…)` and `….battery.voltage()`; a mock program that calls `input("…")` prints the prompt and `[mock hub] input: <line>`). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). Datalog + autodetect: `bridge/test/rpc-datalog.test.ts` (the mock prints the literal `print("plot: …")` lines of the main module; its REPL answers `hub-autodetect.py` with motors on A/B, colour sensor D, ultrasonic F; the template is checked against upstream `selectHubTemplate`); the mock e2e always runs the `plot` and `autodetect` steps. `convert`/`analyzeImports`: `bridge/test/rpc-convert.test.ts` (real blocklypy + Graphviz) with the synthetic LEGO fixtures `tools/fixtures/lego/hello.llsp3` and `hello.ev3` (regenerate with `node tools/fixtures/lego/make-fixtures.js`); the e2e runs both methods against the bundle too. The mock hub turns `raise X("…")` in a compiled user module into a traceback.
+- `npm run build:bridge && npm run e2e:bridge`: spawns `dist/bridge.js --mock` and runs a full session, including the multi-file fixtures `tools/hw-tests/multi/main.py` and `fail.py` (traceback), and with `--repl` the REPL (`1+1`, battery voltage) and stdin (`tools/hw-tests/echo-input.py`) steps. REPL/stdin Jest tests: `bridge/test/rpc-repl.test.ts` (the mock REPL evaluates arithmetic, `print(…)` and `….battery.voltage()`; a mock program that calls `input("…")` prints the prompt and `[mock hub] input: <line>`). Slots: `bridge/test/rpc-slots.test.ts` (mock HubOS hub). Device notifications: `bridge/test/rpc-device-notifications.test.ts` (stubbed payloads via `setLastDeviceNotificationPayloads`; the mock e2e runs a `deviceNotifications` step). Datalog + autodetect: `bridge/test/rpc-datalog.test.ts` (the mock prints the literal `print("plot: …")` lines of the main module; its REPL answers `hub-autodetect.py` with motors on A/B, colour sensor D, ultrasonic F; the template is checked against upstream `selectHubTemplate`); the mock e2e always runs the `plot` and `autodetect` steps. `convert`/`analyzeImports`: `bridge/test/rpc-convert.test.ts` (real blocklypy + Graphviz) with the synthetic LEGO fixtures `tools/fixtures/lego/hello.llsp3` and `hello.ev3` (regenerate with `node tools/fixtures/lego/make-fixtures.js`); the e2e runs both methods against the bundle too. The mock hub turns `raise X("…")` in a compiled user module into a traceback.
 - Hardware (macOS): `tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub <name> [--repl] [--plot] [--autodetect]` (`--plot` runs `tools/hw-tests/plot.py`: 30 rows of battery voltage/sine/cosine, 100 ms apart, motor-safe).

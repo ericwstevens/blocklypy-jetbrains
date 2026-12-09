@@ -1,0 +1,17 @@
+"""
+${NAME}.py
+
+Author: ${USER}
+Date: ${YEAR}-${MONTH}-${DAY}
+Project: ${PROJECT_NAME}
+Hub: Move Hub
+"""
+from pybricks.hubs import MoveHub
+from pybricks.pupdevices import Motor, ColorSensor, UltrasonicSensor, ForceSensor
+from pybricks.parameters import Button, Color, Direction, Port, Side, Stop
+from pybricks.robotics import DriveBase
+from pybricks.tools import wait, StopWatch
+
+hub = MoveHub()  # Move Hub
+
+print("Hello from", hub.system.name())

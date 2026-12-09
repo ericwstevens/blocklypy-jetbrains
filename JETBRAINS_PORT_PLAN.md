@@ -186,12 +186,21 @@ Prove the riskiest assumptions before building anything on top of them.
 
 ### Phase 6: Templates, snippets, pip, help (1–2 days)
 
-- [ ] Convert `snippets/*.json` to Live Templates XML with a small script in `tools/`, so the conversion can be re-run when upstream changes.
-- [ ] File templates for each hub type (from `pybricks/autodetect/template-creation.ts` and `asset/`).
-- [ ] Pip helper: detect the `pybricks` package in the project SDK, then install or upgrade it.
-- [ ] Help-portal action, notifications, user hooks.
+- [x] Convert `snippets/*.json` to Live Templates XML with a small script in `tools/`, so the conversion can be re-run when upstream changes.
+- [x] File templates for each hub type (from `pybricks/autodetect/template-creation.ts` and `asset/`).
+- [x] Pip helper: detect the `pybricks` package in the project SDK, then install or upgrade it.
+- [x] Help-portal action, notifications, user hooks.
 
 **Done when:** "New ▸ Pybricks file ▸ SPIKE Prime" creates a runnable file, the snippets expand, and the pip helper installs `pybricks` into a fresh venv.
+
+**Phase 6 result (2026-12-08):** built and tested automatically; the visual check in a sandbox PyCharm is still open.
+- **Snippets:** `node tools/snippets-to-live-templates.js` (`npm run templates:snippets`, `--check` for CI) writes `jetbrains/src/main/resources/liveTemplates/Pybricks.xml`. IntelliJ abbreviations can't contain spaces, so upstream's `init pybricks` becomes `initpybricks`. VS Code choices become `enum(…)` and `$0` becomes `$END$`.
+- **File templates:** *New ▸ Pybricks File ▸* SPIKE Prime, SPIKE Essential, Robot Inventor, City, Technic and Move Hub. These are internal file templates, so users can edit them. A test compares their import block with `template-creation.ts`, so upstream drift is caught. The body is motor-safe (`print("Hello from", hub.system.name())`). The rendered SPIKE Prime file compiles with mpy-cross and runs on the mock hub. Ruby-v1 was off, so it hasn't run on hardware yet.
+- **Pip helper:** in 2026.3, `PythonPackageManager` and its install/list calls are Internal or Experimental, and `forSdk` is deprecated. So the helper runs `<sdk> -m pip install --upgrade pybricks` (upstream's command) under background progress. It shows a missing-package banner on Python files that import `pybricks`, and asks once per installation like upstream's `ensurePybricksOnce`. The opt-in test (`./gradlew test -Djbport.pipTest.venv=<venv>`) installed pybricks 4.1.1 into a fresh venv.
+- **Help:** *Pybricks Help* is in the Help menu and the editor popup, with no shortcut (Shift+F1 is PyCharm's External Documentation). It resolves the `pybricks.<module>.<Class>` under the caret to a docs.pybricks.com page and opens it in a JCEF editor tab.
+- **User hooks / notifications:** the bridge adds `deviceNotifications.fields`/`setFilter` and a `command` notification (upstream's multi-select plot-filter prompt). Settings has the device-notification feature flags. A partial `feature-flags` object now merges over the defaults. Checking this needs a hub that sends device notifications (HubOS), so Ruby-v1 can't.
+- Tests: `npx jest` 190/190, `./gradlew test buildPlugin verifyPlugin` 99 tests green. verifyPlugin says Compatible, with 3 experimental-API usages: the Python PSI types `PyFile`/`PyClass`/`PyTypedElement` used by the help action.
+- **Visual check to do:** New ▸ Pybricks File (placement, icon, name dialog), `initpybricks` expansion, the missing-package banner → Install, completion after the install, *Configure Python Interpreter*, the help tab, and the Advanced settings group.
 **Sub-agents:** `general-purpose` (conversion script), `intellij-plugin-dev`.
 **Robot:** no.
 

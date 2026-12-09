@@ -6,6 +6,26 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- Pybricks snippets as Live Templates for Python (`initpybricks` inserts the
+  hub template with a hub-type choice), generated from `snippets/*.json` by
+  `node tools/snippets-to-live-templates.js` so they follow upstream changes.
+- *New ▸ Pybricks File ▸ SPIKE Prime / SPIKE Essential / Robot Inventor / City
+  Hub / Technic Hub / Move Hub* creates a ready-to-run Pybricks program
+  (templates are editable under *Settings ▸ Editor ▸ File and Code Templates*).
+- *Install or Upgrade Pybricks Package* (Tools menu, LEGO Hub toolbar) installs
+  `pybricks` (for code completion) into the project's Python interpreter, and
+  Python files that import `pybricks` show a banner offering the install when it
+  is missing.
+- *Pybricks Help* (Help menu, editor context menu of Python files) opens the
+  Pybricks documentation page for the class under the caret (or the docs home)
+  in an editor tab.
+- Device-notification plotting and logging (upstream feature flags) in
+  *Settings ▸ Tools ▸ LEGO Hub*, with *Choose Device Notification Fields to
+  Plot…* in the Datalog toolbar.
+- Bridge: `deviceNotifications.fields` / `deviceNotifications.setFilter` and a
+  `command` notification, so the IDE can run upstream's device-notification
+  plot filter prompt; changing the feature flags re-arms device notifications,
+  and a partial `feature-flags` object keeps the other flags at their defaults.
 - Datalog tab in the LEGO Hub tool window: live chart of a program's `plot:`
   lines (missing values show as gaps), Clear, line/bar toggle and *Export
   CSV…* with an *Open CSV* balloon. *Detect Hub and Create Program…* (Tools

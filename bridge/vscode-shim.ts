@@ -14,6 +14,7 @@ import { AsyncLocalStorage } from 'async_hooks';
 import * as fs from 'fs';
 import * as nodePath from 'path';
 import { bridgeEvents, log } from './log';
+import { ForwardedCommands } from './rpc-protocol';
 import { settings } from './settings';
 import { QuickPickItemLike, registerProgressCancel, ui } from './ui';
 
@@ -682,6 +683,13 @@ const SAVE_COMMANDS = new Set(['workbench.action.files.save', 'workbench.action.
 export const commands = {
     executeCommand(command: string, ..._args: unknown[]): Promise<any> {
         if (SAVE_COMMANDS.has(command)) return ui().saveAll();
+        // commands the IDE implements → bridgeEvents 'command' → `command` notification
+        // (fire-and-forget: upstream only `void`s these)
+        const forwarded = ForwardedCommands[command];
+        if (forwarded) {
+            bridgeEvents.emit('command', forwarded);
+            return Promise.resolve(undefined);
+        }
         log('debug', `[shim] executeCommand(${command}) ignored`);
         return Promise.resolve(undefined);
     },

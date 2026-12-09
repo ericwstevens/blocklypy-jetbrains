@@ -15,6 +15,7 @@
 // multiFile (tools/hw-tests/multi/main.py) → traceback (multi/fail.py: diagnostic
 // + programState "error" with absolute paths) → [--repl: repl (open, `1+1` → 2,
 // battery voltage, close) → stdin (tools/hw-tests/echo-input.py via stdin.write)]
+// → [deviceNotifications: fields, feature-flags → `command` prompt, setFilter]
 // → [plot: tools/hw-tests/plot.py (mock: literal plot lines) → plot notifications,
 // plot.export CSV + datalogFile] → [autodetect: autodetect + autodetect.createTemplate
 // into a temp folder; the detection program only reads port device ids]
@@ -556,8 +557,42 @@ async function main(): Promise<number> {
     }
 
     if (args.plot || args.mock) {
+        const FLAGS = 'blocklypy-vscode.feature-flags';
+        // the IDE sends partial feature-flags objects: they merge over the package.json
+        // default, so the plot step below still sees plot-data-from-stdout = true
         ok =
             ok &&
+            (await step('deviceNotifications', async () => {
+                const f = await client.request('deviceNotifications.fields', {});
+                expect(typeof f.filter === 'string' && Array.isArray(f.fields), `fields ${JSON.stringify(f)}`);
+                await client.request('deviceNotifications.setFilter', { filter: '' });
+                const since = Date.now();
+                await client.request('settings.update', {
+                    settings: {
+                        [FLAGS]: {
+                            'log-device-notification': true,
+                            'plot-device-notification': true,
+                            'log-tunnel-notification': false,
+                        },
+                    },
+                });
+                const cmd = await client.waitFor((n) => n.method === 'command', 5000, since);
+                expect(cmd?.params.command === 'promptDeviceNotificationPlotFilter', `command ${JSON.stringify(cmd?.params)}`);
+                const since2 = Date.now();
+                await client.request('deviceNotifications.setFilter', { filter: 'Battery.batteryLevel' });
+                const reset = await client.waitFor((n) => n.method === 'plot' && n.params.kind === 'start', 5000, since2);
+                expect(reset, 'setFilter did not reset the plot');
+                await sleep(100);
+                const again = client.notifications.filter((n) => n.at >= since2 && n.method === 'command');
+                expect(again.length === 0, 'setFilter re-prompted');
+                await client.request('settings.update', {
+                    settings: {
+                        [FLAGS]: { 'log-device-notification': false, 'plot-device-notification': false },
+                        'blocklypy-vscode.device-notification-plot-filter': null,
+                    },
+                });
+                return `${f.fields.length} fields; command ${cmd.params.command}; setFilter reset the plot`;
+            })) &&
             (await step('plot', async () => {
                 const file = path.join(ROOT, 'tools/hw-tests/plot.py');
                 // the mock hub cannot evaluate Python: it prints literal plot lines instead

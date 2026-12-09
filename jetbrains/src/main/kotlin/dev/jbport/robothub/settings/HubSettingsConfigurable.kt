@@ -53,6 +53,30 @@ class HubSettingsConfigurable : BoundSearchableConfigurable("LEGO Hub", "dev.jbp
                     .comment("Example first line: <code># LEGO slot:0 autostart</code>. Only while a hub is connected.")
             }
         }
+        collapsibleGroup("Advanced (HubOS / Device Notifications)") {
+            row {
+                checkBox("Log device notifications")
+                    .bindSelected({ pending.logDeviceNotification }, { pending.logDeviceNotification = it })
+                    .comment("Writes the hub's device state notifications (HubOS protocol) to the debug log.")
+            }
+            row {
+                checkBox("Plot device notifications")
+                    .bindSelected({ pending.plotDeviceNotification }, { pending.plotDeviceNotification = it })
+                    .comment("Plots the chosen device notification values in the Datalog tab.")
+            }
+            row {
+                checkBox("Log tunnel notifications")
+                    .bindSelected({ pending.logTunnelNotification }, { pending.logTunnelNotification = it })
+                    .comment("Writes HubOS tunnel messages to the debug log.")
+            }
+            row("Plot filter:") {
+                textField()
+                    .bindText({ pending.deviceNotificationPlotFilter }, { pending.deviceNotificationPlotFilter = it.trim() })
+                    .align(AlignX.FILL)
+                    .comment("Comma-separated values to plot, e.g. <code>ImuValues.yaw, Motor[A].speed</code>. " +
+                        "Easier: <i>Choose Device Notification Fields to Plot…</i> in the Datalog toolbar while a hub is connected.")
+            }
+        }
     }
 
     override fun reset() {

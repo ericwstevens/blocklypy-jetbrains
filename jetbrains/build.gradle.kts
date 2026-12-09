@@ -97,5 +97,7 @@ tasks {
     }
     test {
         systemProperty("jbport.repo.root", repoRoot)
+        // Opt-in pip helper test against a real venv: ./gradlew test -Djbport.pipTest.venv=/path/to/venv
+        providers.systemProperty("jbport.pipTest.venv").orNull?.let { systemProperty("jbport.pipTest.venv", it) }
     }
 }
