@@ -1,0 +1,141 @@
+# JetBrains port: builds and tests the Node bridge, the webviews and the JetBrains plugin,
+# and uploads the plugin zip. Upstream's build.yml (VS Code extension) is left unchanged.
+name: JetBrains plugin
+
+on:
+  push:
+    branches:
+      - jetbrains-port
+      - master
+    paths:
+      - ".github/workflows/jetbrains.yml"
+      - "__mocks__/**"
+      - "asset/**"
+      - "bridge/**"
+      - "jetbrains/**"
+      - "patches/**"
+      - "prebuilds/**"
+      - "snippets/**"
+      - "src/**"
+      - "tools/**"
+      - "webview-shim/**"
+      - "jest.config.js"
+      - "package.json"
+      - "THIRD_PARTY_NOTICES.md"
+      - "tsconfig*.json"
+      - "webpack.bridge.js"
+      - "webpack.config.js"
+      - "yarn.lock"
+  pull_request:
+    paths:
+      - ".github/workflows/jetbrains.yml"
+      - "__mocks__/**"
+      - "asset/**"
+      - "bridge/**"
+      - "jetbrains/**"
+      - "patches/**"
+      - "prebuilds/**"
+      - "snippets/**"
+      - "src/**"
+      - "tools/**"
+      - "webview-shim/**"
+      - "jest.config.js"
+      - "package.json"
+      - "THIRD_PARTY_NOTICES.md"
+      - "tsconfig*.json"
+      - "webpack.bridge.js"
+      - "webpack.config.js"
+      - "yarn.lock"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: jetbrains-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Bridge, webviews and plugin
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # electron is a devDependency for upstream's VS Code integration tests only
+      ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: yarn
+
+      - name: Enable Corepack
+        run: corepack enable
+
+      # noble, bluetooth-hci-socket, usb and serialport ship linux-x64 prebuilds
+      # (node-gyp-build), so no native toolchain or -dev packages are needed.
+      - name: Install dependencies
+        run: yarn install --frozen-lockfile
+
+      - name: Unit tests (Jest)
+        run: npx jest --ci
+
+      - name: Build webviews
+        run: yarn run compile
+
+      - name: Build bridge
+        run: yarn run build:bridge
+
+      - name: Package bridge
+        run: yarn run package:bridge
+
+      - name: Live templates are up to date
+        run: node tools/snippets-to-live-templates.js --check
+
+      - name: Third-party notices are up to date
+        run: node tools/third-party-notices.js --check
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      # No local PyCharm on the runner: build.gradle.kts downloads pycharm(platformVersion).
+      - name: Plugin tests, build and verification
+        working-directory: jetbrains
+        run: ./gradlew test buildPlugin verifyPlugin
+
+      - name: Upload plugin zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: jetbrains-plugin
+          path: jetbrains/build/distributions/*.zip
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload plugin verifier report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: plugin-verifier-report
+          path: jetbrains/build/reports/pluginVerifier/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload test reports
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gradle-test-reports
+          path: jetbrains/build/reports/tests/
+          if-no-files-found: ignore
+          retention-days: 7

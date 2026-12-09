@@ -15,5 +15,5 @@ module.exports = {
         '^usb/dist/usb/endpoint$': '<rootDir>/__mocks__/usb.js',
         '^usb$': '<rootDir>/__mocks__/usb.js',
     },
-    roots: ['<rootDir>/src', '<rootDir>/__mocks__'],
+    roots: ['<rootDir>/src', '<rootDir>/bridge', '<rootDir>/tools', '<rootDir>/__mocks__'],
 };

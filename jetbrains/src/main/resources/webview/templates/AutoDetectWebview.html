@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<!-- Mirrors AutodetectPanel.getHtmlForWebview (src/views/autodetect-panel.ts); generated from it, keep in sync.
+     JB-PORT: upstream loads dist/webview/AutodetectWebview.js, but webpack emits AutoDetectWebview.js
+     (only works on case-insensitive file systems). -->
+<html>
+<head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; font-src {{cspSource}}; style-src {{cspSource}} 'unsafe-inline'; script-src 'nonce-{{nonce}}'; img-src {{cspSource}} data:;"/>
+    <link href="{{uri:dist/codicons/codicon.css}}" rel="stylesheet" />
+    <style>
+        * {
+            box-sizing: border-box;
+        }
+
+        body {
+            font-family: var(--vscode-font-family);
+            font-size: var(--vscode-font-size);
+            font-weight: var(--vscode-font-weight);
+            color: var(--vscode-foreground);
+            background-color: var(--vscode-editor-background);
+            padding: 16px 20px;
+            margin: 0;
+        }
+
+        .container {
+            max-width: 480px;
+            margin: 0 auto;
+        }
+
+        .header-subtitle {
+            font-size: 12px;
+            color: var(--vscode-descriptionForeground);
+            margin-block: 1em;
+        }
+
+        .form-section {
+            margin-bottom: 12px;
+        }
+
+        .form-row {
+            margin-bottom: 14px;
+        }
+
+        .form-row:last-child {
+            margin-bottom: 0;
+        }
+
+        label {
+            display: block;
+            font-size: 11px;
+            font-weight: 600;
+            text-transform: uppercase;
+            letter-spacing: 0.3px;
+            margin-bottom: 4px;
+            color: var(--vscode-settings-headerForeground, var(--vscode-foreground));
+            opacity: 0.9;
+        }
+
+        .input-container {
+            position: relative;
+        }
+
+        input[type="text"] {
+            width: 100%;
+            padding: 4px 8px;
+            font-size: 13px;
+            font-family: var(--vscode-font-family);
+            color: var(--vscode-input-foreground);
+            background-color: var(--vscode-input-background);
+            border: 1px solid var(--vscode-input-border, transparent);
+            outline: none;
+            line-height: 20px;
+        }
+
+        input[type="text"]:focus {
+            outline: 1px solid var(--vscode-focusBorder);
+            outline-offset: -1px;
+        }
+
+        input[type="text"].invalid {
+            outline: 1px solid var(--vscode-inputValidation-errorBorder);
+            outline-offset: -1px;
+            background-color: var(--vscode-inputValidation-errorBackground);
+        }
+
+        input[type="text"]::placeholder {
+            color: var(--vscode-input-placeholderForeground);
+            opacity: 1;
+        }
+
+        .validation-message {
+            display: flex;
+            align-items: center;
+            font-size: 12px;
+            margin-top: 4px;
+            min-height: 18px;
+            line-height: 18px;
+        }
+
+        .validation-message.valid {
+            color: var(--vscode-descriptionForeground);
+        }
+
+        .validation-message.invalid {
+            color: var(--vscode-inputValidation-errorForeground);
+        }
+
+        .validation-message .codicon {
+            margin-right: 4px;
+            font-size: 14px;
+        }
+
+        .hint {
+            font-size: 10px;
+            color: var(--vscode-descriptionForeground);
+            margin-top: 3px;
+            opacity: 0.6;
+        }
+
+        .actions {
+            display: flex;
+            gap: 8px;
+            margin-top: 20px;
+            padding-top: 16px;
+            border-top: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+            justify-content: flex-end;
+        }
+
+        button {
+            padding: 4px 14px;
+            font-size: 13px;
+            font-family: var(--vscode-font-family);
+            line-height: 20px;
+            border: 1px solid transparent;
+            cursor: pointer;
+            outline: none;
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            white-space: nowrap;
+        }
+
+        button:focus {
+            outline: 1px solid var(--vscode-focusBorder);
+            outline-offset: 2px;
+        }
+
+        button:disabled {
+            opacity: 0.4;
+            cursor: not-allowed;
+        }
+
+        .btn-primary {
+            background-color: var(--vscode-button-background);
+            color: var(--vscode-button-foreground);
+        }
+
+        .btn-primary:hover:not(:disabled) {
+            background-color: var(--vscode-button-hoverBackground);
+        }
+
+        .btn-primary:active:not(:disabled) {
+            filter: brightness(0.9);
+        }
+
+        .btn-secondary {
+            background-color: var(--vscode-button-secondaryBackground);
+            color: var(--vscode-button-secondaryForeground);
+        }
+
+        .btn-secondary:hover:not(:disabled) {
+            background-color: var(--vscode-button-secondaryHoverBackground);
+        }
+
+        .btn-secondary:active:not(:disabled) {
+            filter: brightness(0.9);
+        }
+
+        .kbd {
+            font-size: 10px;
+            margin-left: 4px;
+            padding: 0 4px;
+            background-color: var(--vscode-keybindingLabel-background);
+            color: var(--vscode-keybindingLabel-foreground);
+            border: 1px solid var(--vscode-keybindingLabel-border);
+            border-radius: 3px;
+            box-shadow: inset 0 -1px 0 var(--vscode-keybindingLabel-bottomBorder, var(--vscode-keybindingLabel-border));
+            font-family: var(--vscode-font-family);
+            line-height: 14px;
+        }
+
+        #devices {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 12px;
+        }
+
+        #devices thead {
+            background-color: var(--vscode-editor-background);
+        }
+
+        #devices th {
+            text-align: left;
+            padding: 6px 8px;
+            font-weight: 600;
+            color: var(--vscode-foreground);
+            border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+        }
+
+        #devices td {
+            padding: 6px 8px;
+            border-bottom: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+        }
+
+        #devices tbody tr:last-child td {
+            border-bottom: none;
+        }
+
+        #devices tbody tr:hover {
+            background-color: var(--vscode-list-hoverBackground);
+        }
+
+        .robot-image-container {
+            margin: 16px 0;
+            text-align: center;
+        }
+
+        .robot-image {
+            max-width: 100%;
+            height: auto;
+            border: 1px solid var(--vscode-widget-border, var(--vscode-panel-border));
+            border-radius: 4px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="form-section">
+            <div class="form-row">
+                <label for="devices">Detected Devices</label>
+
+                <div class="header-subtitle" id="port-title">
+                    <div>Autodetect has successfully detected your <b id="hub-type"></b> configuration:</div>
+                </div>
+
+                <table id="devices">
+                    <tbody id="devices-tbody"></tbody>
+                </table>
+            </div>
+        </div>
+
+        <div class="robot-image-container">
+            <img src="{{uri:asset/template-robot-sizing.jpg}}" alt="Robot Sizing Template" class="robot-image" />
+        </div>
+
+        <div class="form-section">
+            <div class="form-row">
+                <label for="wheel-diameter">Wheel Diameter <small class="hint">in mm, cm, or studs</small></label>
+
+                <div class="input-container">
+                    <input
+                        type="text"
+                        id="wheel-diameter"
+                        placeholder="Enter wheel diameter for your robot"
+                        autocomplete="off"
+                        spellcheck="false"
+                    />
+                </div>
+                <div id="wheel-diameter-display" class="validation-message"></div>
+            </div>
+
+            <div class="form-row">
+                <label for="axle-track">Distance between Wheels / Axle Track <small class="hint">in mm, cm, or studs</small></label>
+                <div class="input-container">
+                    <input
+                        type="text"
+                        id="axle-track"
+                        placeholder="Enter distance between wheel centers of your robot"
+                        autocomplete="off"
+                        spellcheck="false"
+                    />
+                </div>
+                <div id="axle-track-display" class="validation-message"></div>
+            </div>
+        </div>
+
+        <div class="actions">
+            <button type="button" id="cancel-btn" class="btn-secondary">
+                Cancel<span class="kbd">Esc</span>
+            </button>
+            <button type="button" id="submit-btn" class="btn-primary">
+                OK<span class="kbd">Enter</span>
+            </button>
+        </div>
+    </div>
+
+    <script nonce="{{nonce}}" src="{{uri:dist/webview/AutoDetectWebview.js}}"></script>
+</body>
+</html>

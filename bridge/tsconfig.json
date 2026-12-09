@@ -1,0 +1,11 @@
+{
+    // JetBrains port: type-checks bridge/ plus the upstream src/ files it bundles.
+    // src/ still type-checks against the real @types/vscode; the shim is runtime-only.
+    "extends": "../tsconfig.json",
+    "compilerOptions": {
+        "rootDir": "..",
+        "noEmit": false
+    },
+    "include": ["./**/*.ts", "../src/**/*.d.ts"],
+    "exclude": ["../node_modules", "./test/**/*.test.ts"]
+}
