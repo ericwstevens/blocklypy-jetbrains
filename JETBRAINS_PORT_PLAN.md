@@ -173,12 +173,14 @@ Prove the riskiest assumptions before building anything on top of them.
 - [x] Theme bridge: map the JetBrains Look-and-Feel to the `--vscode-*` CSS variables the webviews already use, for light and dark.
 - [x] **LEGO file editor:** FileTypes for the 8 extensions, a `FileEditorProvider` hosting `BlocklypyWebview`, plus a "Convert to Python" action (bridge `convert` → new `.py` file).
 - [x] **Python Preview:** a dependency-graph editor tab (Graphviz WASM runs in JCEF).
-- [ ] **Datalog:** a tool-window tab; `plot` notifications from the bridge go to the webview; CSV autosave.
-- [ ] **Autodetect:** a panel plus template creation.
+- [x] **Datalog:** a tool-window tab; `plot` notifications from the bridge go to the webview; CSV autosave.
+- [x] **Autodetect:** a panel plus template creation.
 
 **Done when:** sample `.llsp3` and `.ev3` files (put fixtures in `jetbrains/src/test/testData/`) open with all four views; a program that prints `plot:` lines draws a live chart; both IDE themes look right.
 
 **Phase 5a/5b result (2026-12-08):** JCEF hosting, theme bridge, LEGO viewer (4 views, Convert to Python) and the dependency-graph preview passed the visual check in a sandbox PyCharm, in light and dark. Graphviz runs in the bridge, as it does in the VS Code extension host, not in JCEF. The fixtures are synthetic (`tools/fixtures/lego/make-fixtures.js`) because the repo had no real LEGO files.
+
+**Phase 5c result (2026-12-08):** Phase 5 is done. Hardware e2e (`--plot --autodetect`) passes 14/14 on Ruby-v1. The Datalog tab (live chart, NaN gaps, line/bar, Clear, Export CSV) and Detect Hub (sizing form → template with the entered sizes) passed the visual check. Upstream has no automatic CSV saving, only export, and the port keeps that. Ruby-v1 has Large Motors on A/B, Medium Motors on C/D and Color Sensors on E/F.
 **Sub-agents:** `webview-port` (shim + theming), `intellij-plugin-dev` (editor providers), `hub-tester` (datalog on the robot).
 **Robot:** only for datalog and autodetect.
 
