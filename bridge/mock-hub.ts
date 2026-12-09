@@ -13,6 +13,8 @@
 // interrupts, Ctrl-D on an empty line leaves the REPL.
 // Datalog: literal `print("plot: …")` lines of the compiled main module are
 // printed in order (they reach upstream's plot parser like real hub output).
+// Debugging: while a bridge debug session runs, the plain mock plays a Pybricks hub
+// and executes the instrumented main module straight-line (see mock-debug-hub.ts).
 // Autodetect: the REPL answers upstream's hub-autodetect.py with MOCK_AUTODETECT_PORTS.
 
 import { ClientClassDescriptor, DeviceOSType, StartMode } from '../src/communication/clients/base-client';
@@ -24,6 +26,7 @@ import { setState, StateProp } from '../src/logic/state';
 import { HubTypeDescriptors } from '../src/pybricks/autodetect/const';
 import { BuiltinProgramId } from '../src/pybricks/ble-pybricks-service/protocol';
 import { HUBOS_SPIKE_SLOTS } from '../src/spike';
+import { isInstrumented, MockDebugHub } from './mock-debug-hub';
 
 export const MOCK_HUB_NAME = 'Mock SPIKE Prime';
 export const MOCK_HUBOS_HUB_NAME = 'Mock HubOS SPIKE';
@@ -67,10 +70,30 @@ export class SelftestMockClient extends MockClient {
     public autodetectAsPybricks = false;
     /** the REPL was started with a script (autodetect): stop reports "not running" a moment later, like a hub */
     private _replScripted = false;
+    /** set by the bridge's debug controller for the length of a debug session (plain mock only) */
+    public pybricksDebug = false;
+    /** the plain mock can play a Pybricks hub for debug.* (the HubOS mock cannot) */
+    public get supportsDebugTunnel(): boolean {
+        return true;
+    }
+    private _debugHub = new MockDebugHub();
+    /** the hub side of the current/last debug run (tests inspect its traps) */
+    public get debugHub() {
+        return this._debugHub;
+    }
 
     public override get classDescriptor(): ClientClassDescriptor {
         const d = super.classDescriptor;
-        return this.autodetectAsPybricks ? { ...d, os: DeviceOSType.Pybricks } : d;
+        return this.autodetectAsPybricks || this.pybricksDebug ? { ...d, os: DeviceOSType.Pybricks } : d;
+    }
+
+    public override get isPybricks() {
+        return super.isPybricks || this.pybricksDebug;
+    }
+
+    public override async action_sendAppData(data: ArrayBuffer) {
+        this._debugHub.receive(data);
+        return Promise.resolve();
     }
 
     /** like PybricksBleClient.hubType (from the hub's PnP id) */
@@ -107,6 +130,21 @@ export class SelftestMockClient extends MockClient {
             return Promise.resolve(); // HubOS: empty slot → heart screen, nothing runs
         setState(StateProp.Running, true);
         const runId = ++this._runId;
+        const main = mainModuleSource();
+        if (this.pybricksDebug && isInstrumented(main)) {
+            this._debugHub = new MockDebugHub();
+            const hub = this._debugHub;
+            this._runTimer = setTimeout(() => {
+                void hub
+                    .run({
+                        mainSource: () => main,
+                        stdout: (t) => this.handleWriteStdout(t),
+                        alive: () => runId === this._runId,
+                    })
+                    .then(() => runId === this._runId && setState(StateProp.Running, false));
+            }, 50);
+            return Promise.resolve();
+        }
         this._runTimer = setTimeout(() => {
             void (async () => {
                 await this.handleWriteStdout(
@@ -150,6 +188,7 @@ export class SelftestMockClient extends MockClient {
 
     private endRun() {
         this._runId++;
+        this._debugHub.abort();
         this._repl = false;
         this._line = '';
         this._slot = undefined;
@@ -209,6 +248,10 @@ export class SelftestMockClient extends MockClient {
     }
 }
 
+function mainModuleSource(): string | undefined {
+    return Array.from(compiledModules.values()).find((m) => m.usercode && m.name === MAIN_MODULE)?.content;
+}
+
 /** `input("prompt")` in the compiled main module → its prompt ("" without one). */
 function mockInputPrompt(): string | undefined {
     const main = Array.from(compiledModules.values()).find((m) => m.usercode && m.name === MAIN_MODULE);
@@ -266,6 +309,10 @@ export class SelftestHubOSMockClient extends SelftestMockClient {
     };
 
     public override get supportsRepl(): boolean {
+        return false;
+    }
+
+    public override get supportsDebugTunnel(): boolean {
         return false;
     }
 

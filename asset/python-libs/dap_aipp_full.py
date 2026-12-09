@@ -379,7 +379,19 @@ def decode_debug_message_raw(data: list[bytes]):
 # ------------------------------
 # region AIPP Debugger Tunnel Waiting
 
-appdata = AppData('<BBBBBBBBBBBBBBBBBBB')  # 19*B
+# JB-PORT: Pybricks 4.x takes a list of (mode, size) receive buffers and reads them with
+# get_bytes(mode); 3.x takes a struct format and get_bytes() has no argument. The host
+# writes at offset 0 either way, which is mode 0's buffer.
+try:
+    appdata = AppData([(0, _APPDATA_MTU)])  # Pybricks 4.x
+
+    def _appdata_get_bytes():
+        return appdata.get_bytes(0)
+except TypeError:
+    appdata = AppData('<BBBBBBBBBBBBBBBBBBB')  # 19*B, Pybricks 3.x
+
+    def _appdata_get_bytes():
+        return appdata.get_bytes()
 appdata_last_data = b''
 # todo add init appdata, for now - ignore user created AppData
 
@@ -398,7 +410,7 @@ def tunnel_wait(expected: list, message_to_send: bytes = None, timeout: int = -1
         # inlined - receive_tunnel
         msgtype, message = None, None
         try:
-            data = appdata.get_bytes()
+            data = _appdata_get_bytes()  # JB-PORT
             # if len(data) > 0 and data[0] != 0x00 and \
             #         data[:APPDATA_MTU] != appdata_last_data[:APPDATA_MTU]:
             # if data[:_APPDATA_MTU] != appdata_last_data[:_APPDATA_MTU]:
@@ -575,7 +587,9 @@ def dt_trap(file: str, lineno: int, exposed_keys: tuple, exposed_values: list):
         [_DEBUG_TRAP_NOTIF, file, lineno, exposed_keys, exposed_values])
     _msgtype, response = debug_tunnel_channel_wait(
         _DEBUG_TRAP_ACK, msg, _DAP_TIMEOUT)
-    if not response:
+    # JB-PORT: response is (subcode, success); a non-empty tuple is always truthy, so test
+    # the success flag too, or a nack ("don't stop here") waits forever for a continue.
+    if not response or not response[1]:
         # nack for Trap - continue
         return exposed_values
     # print("Server acknowledged trap notification") # !!

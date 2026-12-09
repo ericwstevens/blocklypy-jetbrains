@@ -29,6 +29,9 @@ type HubDebugMessage =
 class DebugTunnel {
     static _runtime: PybricksTunnelDebugRuntime | undefined;
     static _state_isTrapped: boolean = false;
+    // JB-PORT: called when the hub confirms a set-variable request (the hub has a single
+    // receive slot, so the next request must wait for this or it overwrites the first)
+    static onSetVariableResponse: (() => void) | undefined;
 
     static isDebugging(): boolean {
         return this._runtime !== undefined;

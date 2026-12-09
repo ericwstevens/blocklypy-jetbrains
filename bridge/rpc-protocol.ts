@@ -61,6 +61,8 @@ export const ErrorCodes = {
     NotSupported: -32013,
     /** repl.write / stdin.write while no program or REPL is running */
     NotRunning: -32014,
+    /** debug.* with no debug session, or continue/step/setVariable while the program is not stopped */
+    NoDebugSession: -32015,
     CompileError: -32020,
     RunError: -32021,
     /** convert / analyzeImports: blocklypy, the import parser or Graphviz failed */
@@ -99,6 +101,13 @@ export const Methods = {
     DeviceNotificationsFields: 'deviceNotifications.fields',
     DeviceNotificationsSetFilter: 'deviceNotifications.setFilter',
     SettingsUpdate: 'settings.update',
+    DebugStart: 'debug.start',
+    DebugSetBreakpoints: 'debug.setBreakpoints',
+    DebugContinue: 'debug.continue',
+    DebugStep: 'debug.step',
+    DebugPause: 'debug.pause',
+    DebugSetVariable: 'debug.setVariable',
+    DebugStop: 'debug.stop',
 } as const;
 export type MethodName = (typeof Methods)[keyof typeof Methods];
 
@@ -125,6 +134,10 @@ export const Notifications = {
     Progress: 'ui.progress',
     /** upstream code ran a command the IDE implements (`command` ∈ ForwardedCommands) */
     Command: 'command',
+    DebugBreakpointLines: 'debug.breakpointLines',
+    DebugBreakpoints: 'debug.breakpoints',
+    DebugStopped: 'debug.stopped',
+    DebugTerminated: 'debug.terminated',
 } as const;
 export type NotificationName = (typeof Notifications)[keyof typeof Notifications];
 
@@ -473,4 +486,64 @@ export interface FsReadParams {
 export interface FsReadResult {
     /** null: no unsaved buffer for this path (bridge reads disk) */
     text: string | null;
+}
+
+// ---------------------------------------------------------------- debugging (debug.*)
+
+export interface DebugFileBreakpoints {
+    /** absolute path */
+    file: string;
+    /** 1-based */
+    lines: number[];
+}
+export interface DebugStartParams {
+    file: string;
+    documents?: OpenDocument[];
+    breakpoints?: DebugFileBreakpoints[];
+    stopOnEntry?: boolean;
+}
+export interface DebugStartResult {
+    sessionId: number;
+}
+export interface DebugBreakpointState {
+    line: number;
+    verified: boolean;
+}
+export interface DebugSetBreakpointsParams extends DebugFileBreakpoints {}
+export interface DebugSetBreakpointsResult {
+    breakpoints: DebugBreakpointState[];
+}
+export interface DebugSetVariableParams {
+    name: string;
+    /** Python literal text */
+    value: string;
+}
+export interface DebugVariable {
+    name: string;
+    /** display text */
+    value: string;
+    type: string;
+    children?: DebugVariable[];
+}
+export interface DebugSetVariableResult {
+    variable: DebugVariable;
+}
+export type DebugStopReason = 'entry' | 'breakpoint' | 'step' | 'pause' | 'exception';
+export type DebugTerminateReason = 'finished' | 'error' | 'stopped' | 'disconnected';
+export interface DebugBreakpointLinesParams extends DeviceScoped, DebugFileBreakpoints {}
+export interface DebugBreakpointsParams extends DeviceScoped {
+    file: string;
+    breakpoints: DebugBreakpointState[];
+}
+export interface DebugStoppedParams extends DeviceScoped {
+    sessionId: number;
+    reason: DebugStopReason;
+    file: string;
+    line: number;
+    variables: DebugVariable[];
+    message?: string;
+}
+export interface DebugTerminatedParams extends DeviceScoped {
+    sessionId: number;
+    reason: DebugTerminateReason;
 }

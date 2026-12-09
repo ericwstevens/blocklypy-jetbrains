@@ -10,6 +10,7 @@
 //          --verbose (relay bridge stderr live)
 //          --repl (also run the repl + stdin steps)  --no-multi (skip multiFile + traceback)
 //          --plot (datalog step; always with --mock)  --autodetect (autodetect step; always with --mock)
+//          --debug (debug step: Pybricks hub only; always with --mock)
 // Steps: initialize → ping → unknownMethod → convert (tools/fixtures/lego/hello.llsp3)
 // → analyzeImports (multi/main.py) → scan → connect → compileAndRun
 // (stdout until programState "finished") → slots (NotSupported unless HubOS) →
@@ -51,6 +52,7 @@ interface Args {
     multi: boolean;
     plot: boolean;
     autodetect: boolean;
+    debug: boolean;
 }
 
 function parseArgs(argv: string[]): Args {
@@ -66,6 +68,7 @@ function parseArgs(argv: string[]): Args {
         multi: true,
         plot: false,
         autodetect: false,
+        debug: false,
     };
     for (let i = 0; i < argv.length; i++) {
         const v = argv[i];
@@ -75,6 +78,7 @@ function parseArgs(argv: string[]): Args {
         else if (v === '--no-multi') a.multi = false;
         else if (v === '--plot') a.plot = true;
         else if (v === '--autodetect') a.autodetect = true;
+        else if (v === '--debug') a.debug = true;
         else if (v === '--hub') a.hub = argv[++i];
         else if (v === '--file') a.file = path.resolve(argv[++i]);
         else if (v === '--bridge') a.bridge = path.resolve(argv[++i]);
@@ -682,6 +686,91 @@ async function main(): Promise<number> {
                 for (const line of (t.code as string).split('\n').filter((l) => / = /.test(l))) log(`  template| ${line}`);
                 fs.rmSync(dir, { recursive: true, force: true });
                 return `${r.hubType.hubType}, ${r.devices.length} devices, template ${path.basename(t.path)}`;
+            }));
+    }
+
+    if (args.debug || args.mock) {
+        ok =
+            ok &&
+            (await step('debug', async () => {
+                // a temp program (hardware and mock hub run the same text); line 3 gets the breakpoint
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-e2e-debug-'));
+                const file = path.join(dir, 'dbg.py');
+                fs.writeFileSync(
+                    file,
+                    ['a = 1', 'b = a + 2', 'print("sum", b)', 'a = b * 2', 'print("done", a)', ''].join('\n'),
+                );
+                const runTimeout = args.runTimeout * 1000;
+                const since = Date.now();
+                try {
+                    const started = await client.request(
+                        'debug.start',
+                        { file, documents: [], breakpoints: [{ file, lines: [3] }] },
+                        120000,
+                    );
+                    expect(Number.isInteger(started.sessionId), `debug.start ${JSON.stringify(started)}`);
+                    const lines = await client.waitFor(
+                        (n) => n.method === 'debug.breakpointLines' && n.params.file === file,
+                        5000,
+                        since,
+                    );
+                    expect(lines?.params.lines.includes(3), `breakpointLines ${JSON.stringify(lines?.params)}`);
+                    const hit = await client.waitFor(
+                        (n) => n.method === 'debug.stopped' && n.params.sessionId === started.sessionId,
+                        runTimeout,
+                        since,
+                    );
+                    expect(
+                        hit,
+                        `no debug.stopped at the breakpoint; got ${JSON.stringify(
+                            client.notifications
+                                .filter((n) => n.at >= since && /^(debug\.|programState|diagnostic|stdout|stderr)/.test(n.method))
+                                .map((n) => [n.method, n.params]),
+                        )}`,
+                    );
+                    expect(
+                        hit.params.reason === 'breakpoint' && hit.params.file === file && hit.params.line === 3,
+                        `stopped ${JSON.stringify(hit.params)}`,
+                    );
+                    const b = (hit.params.variables as Json[]).find((v) => v.name === 'b');
+                    expect(b?.value === '3' && b.type === 'int', `variables ${JSON.stringify(hit.params.variables)}`);
+                    const set = await client.request('debug.setVariable', { name: 'b', value: '10' });
+                    expect(set.variable.name === 'b' && set.variable.value === '10', `setVariable ${JSON.stringify(set)}`);
+                    const since2 = Date.now();
+                    await client.request('debug.step', {});
+                    const stepped = await client.waitFor(
+                        (n) => n.method === 'debug.stopped' && n.params.reason === 'step',
+                        runTimeout,
+                        since2,
+                    );
+                    expect(stepped?.params.line === 4, `step stopped ${JSON.stringify(stepped?.params)}`);
+                    const since3 = Date.now();
+                    await client.request('debug.continue', {});
+                    const term = await client.waitFor((n) => n.method === 'debug.terminated', runTimeout, since3);
+                    expect(term?.params.reason === 'finished', `terminated ${JSON.stringify(term?.params)}`);
+                    const end = await client.waitFor(
+                        (n) => n.method === 'programState' && ['finished', 'error'].includes(n.params.state),
+                        runTimeout,
+                        since3,
+                    );
+                    expect(end?.params.state === 'finished', `programState ${JSON.stringify(end?.params)}`);
+                    const out = client.notifications
+                        .filter((n) => n.at >= since && n.method === 'stdout')
+                        .map((n) => n.params.text)
+                        .join('');
+                    expect(/sum 10/.test(out) && /done 20/.test(out), `stdout lacks the edited value: ${JSON.stringify(out)}`);
+                    const after = await client.request('debug.continue', {}).then(
+                        () => 'ok',
+                        (e: { code?: number }) => e.code,
+                    );
+                    expect(after === ErrorCodes.NoDebugSession, `debug.continue after the session: ${String(after)}`);
+                    return `breakpoint line 3 (b=3), setVariable b=10, step → line 4, continue → finished; stdout "sum 10"`;
+                } finally {
+                    // don't leave a hub program waiting at a trap (it stops advertising)
+                    await client.request('debug.stop', {}, 10000).catch(() => undefined);
+                    await client.request('stop', {}, 10000).catch(() => undefined);
+                    fs.rmSync(dir, { recursive: true, force: true });
+                }
             }));
     }
 

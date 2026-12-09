@@ -36,6 +36,50 @@ export function checkLineForBreakpoint(path: string, lineno: number, _line: stri
 
 const MAX_TRAP_VARIABLES = 255;
 
+// JB-PORT: the bridge (JetBrains) lets breakpoints be set and stepping work at runtime,
+// so it instruments every simple statement that starts a line instead of only the
+// breakpoint lines known at compile time. Off for the VS Code extension.
+export const debugInstrumentation = { allLines: false };
+
+// JB-PORT: 1-based lines on which a simple statement starts (never a compound statement,
+// a continuation line, a nested one-liner part or a line inside a string/bracket)
+const COMPOUND_STATEMENTS = new Set([
+    'IfStatement',
+    'ForStatement',
+    'WhileStatement',
+    'TryStatement',
+    'WithStatement',
+    'MatchStatement',
+    'DecoratedStatement',
+    'StatementGroup',
+]);
+function simpleStatementStartLines(source: string): Set<number> {
+    const result = new Set<number>();
+    const lines = source.split('\n');
+    const lineStarts: number[] = [];
+    let pos = 0;
+    for (const l of lines) {
+        lineStarts.push(pos);
+        pos += l.length + 1;
+    }
+    rawParser.parse(source).iterate({
+        enter(node) {
+            const name = node.type.name;
+            if (!name.endsWith('Statement') || COMPOUND_STATEMENTS.has(name)) return;
+            let lo = 0,
+                hi = lineStarts.length - 1;
+            while (lo < hi) {
+                const mid = (lo + hi + 1) >> 1;
+                if (lineStarts[mid] <= node.from) lo = mid;
+                else hi = mid - 1;
+            }
+            if (lines[lo].slice(0, node.from - lineStarts[lo]).trim() === '')
+                result.add(lo + 1);
+        },
+    });
+    return result;
+}
+
 /**
  * Analyze the whole module once to:
  *  - Track simple variable definitions (assignments, not attributes/imports/defs)
@@ -286,6 +330,10 @@ export function transformCodeForDebugTunnel(
 
     const lines = module.content.split('\n');
     const linesOut: string[] = [];
+    // JB-PORT: see debugInstrumentation
+    const allStatementLines = debugInstrumentation.allLines
+        ? simpleStatementStartLines(module.content)
+        : undefined;
     const breakpointsCompiled = new Set<number>();
 
     for (let i = 0; i < lines.length; i++) {
@@ -306,6 +354,7 @@ export function transformCodeForDebugTunnel(
         //    dap_aipp_full.dt_trap('simple1.py', 5)
         if (
             checkLineForBreakpoint(module.path, lineno1, line) ||
+            allStatementLines?.has(lineno1) || // JB-PORT
             (breakpointsInput.includes(lineno1) &&
                 canHaveBreakpoint(module.path, lineno1, line))
         ) {
