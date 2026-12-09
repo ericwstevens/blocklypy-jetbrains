@@ -1,0 +1,11 @@
+{
+  "name": "@stoprocent/bluetooth-hci-socket",
+  "version": "2.2.3",
+  "description": "Bluetooth HCI socket binding for Node.js",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stoprocent/node-bluetooth-hci-socket.git"
+  },
+  "_comment": "Subset of the published package.json; LICENSE copied from the 2.2.3 tarball. Used by tools/third-party-notices.js because this optional dependency is not installed on every platform."
+}

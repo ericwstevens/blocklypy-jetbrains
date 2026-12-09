@@ -5,7 +5,8 @@
 //   tools/hw-tests/ble-host.sh dist/rpc-e2e.js --hub Ruby-v1   (hardware, macOS)
 //
 // Options: --hub <name>  --file <program.py> (default tools/hw-tests/hello.py)
-//          --bridge <dist/bridge.js>  --scan-timeout <s> (15)  --run-timeout <s> (60)
+//          --bridge <dist/bridge.js>  --cwd <dir> (bridge working dir, default repo root)
+//          --scan-timeout <s> (15)  --run-timeout <s> (60)
 //          --verbose (relay bridge stderr live)
 //          --repl (also run the repl + stdin steps)  --no-multi (skip multiFile + traceback)
 //          --plot (datalog step; always with --mock)  --autodetect (autodetect step; always with --mock)
@@ -42,6 +43,7 @@ interface Args {
     hub?: string;
     file: string;
     bridge: string;
+    cwd: string;
     scanTimeout: number;
     runTimeout: number;
     verbose: boolean;
@@ -56,6 +58,7 @@ function parseArgs(argv: string[]): Args {
         mock: false,
         file: path.join(ROOT, 'tools/hw-tests/hello.py'),
         bridge: path.join(ROOT, 'dist/bridge.js'),
+        cwd: ROOT,
         scanTimeout: 15,
         runTimeout: 60,
         verbose: false,
@@ -75,6 +78,7 @@ function parseArgs(argv: string[]): Args {
         else if (v === '--hub') a.hub = argv[++i];
         else if (v === '--file') a.file = path.resolve(argv[++i]);
         else if (v === '--bridge') a.bridge = path.resolve(argv[++i]);
+        else if (v === '--cwd') a.cwd = path.resolve(argv[++i]);
         else if (v === '--scan-timeout') a.scanTimeout = Number(argv[++i]);
         else if (v === '--run-timeout') a.runTimeout = Number(argv[++i]);
         else throw new Error(`unknown option ${v}`);
@@ -221,7 +225,7 @@ async function main(): Promise<number> {
 
     const env = { ...process.env };
     if (args.mock) env.BLOCKLYPY_BRIDGE_MOCK = '1';
-    const child = spawn(process.execPath, [args.bridge], { cwd: ROOT, env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [args.bridge], { cwd: args.cwd, env, stdio: ['pipe', 'pipe', 'pipe'] });
     const stderrTail: string[] = [];
     child.stderr!.setEncoding('utf8');
     child.stderr!.on('data', (chunk: string) => {
@@ -583,7 +587,8 @@ async function main(): Promise<number> {
                 const reset = await client.waitFor((n) => n.method === 'plot' && n.params.kind === 'start', 5000, since2);
                 expect(reset, 'setFilter did not reset the plot');
                 await sleep(100);
-                const again = client.notifications.filter((n) => n.at >= since2 && n.method === 'command');
+                // `n !== cmd`: the first prompt can share since2's millisecond
+                const again = client.notifications.filter((n) => n.at >= since2 && n.method === 'command' && n !== cmd);
                 expect(again.length === 0, 'setFilter re-prompted');
                 await client.request('settings.update', {
                     settings: {

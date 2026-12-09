@@ -113,10 +113,16 @@ module.exports = {
         path: path.resolve(ROOT, 'dist'),
         libraryTarget: 'commonjs2',
     },
-    externals: ['@stoprocent/bluetooth-hci-socket', 'ws'],
+    // nothing in the bridge requires ws; @stoprocent/bluetooth-hci-socket (Linux BLE, an
+    // optional install) is aliased to a stand-in that loads its addon from prebuilds/,
+    // so dist/bridge-pkg needs no node_modules (see bridge/package-bridge.js)
+    externals: ['ws'],
     resolve: {
         extensions: ['.ts', '.js', '.json'],
-        alias: { vscode: path.resolve(ROOT, 'bridge/vscode-shim.ts') },
+        alias: {
+            vscode: path.resolve(ROOT, 'bridge/vscode-shim.ts'),
+            '@stoprocent/bluetooth-hci-socket': path.resolve(ROOT, 'bridge/native/hci-socket.ts'),
+        },
     },
     module: {
         rules: [

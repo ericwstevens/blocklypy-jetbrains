@@ -11,9 +11,9 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** Persisted plugin settings. Mutable fields for the XML serializer; treat instances as values (copy). */
 data class HubSettingsState(
-    /** Blank = auto-detect (see BridgeLocator). */
+    /** Blank = auto-detect Node 22+ (see BridgeLocator.resolveNode). */
     var nodePath: String = "",
-    /** Blank = default bridge.js (`-Djbport.bridge.js` / `$JBPORT_BRIDGE_JS`, packaged copy in Phase 7). */
+    /** Blank = `-Djbport.bridge.js`, else `$JBPORT_BRIDGE_JS`, else the bundled bridge (see BridgeLocator.findBridgeScript). */
     var bridgePath: String = "",
     var autoConnectLastDevice: Boolean = true,
     /** Hidden; written on every successful connect. */

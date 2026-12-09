@@ -8,6 +8,26 @@ with LEGO® Hubs, supporting both Pybricks and official HubOS v3 firmware.
 Seamlessly connect, program, debug, and analyze your LEGO robotics projects
 directly from your favorite editor.
 
+## JetBrains port
+
+This fork ports BlocklyPy Commander by Attila Farago
+([afarago/blocklypy-vscode](https://github.com/afarago/blocklypy-vscode)) to
+JetBrains IDEs such as PyCharm. The upstream MIT license is kept in
+[LICENSE](LICENSE); bundled third-party software is listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+The JetBrains plugin lives in `jetbrains/` (Kotlin). It runs the upstream
+TypeScript in a Node sidecar from `bridge/`, so it needs **Node.js 22+**.
+To build the plugin zip (`jetbrains/build/distributions/`):
+
+```sh
+npm install
+npm run compile
+npm run build:bridge
+npm run package:bridge
+cd jetbrains && ./gradlew buildPlugin
+```
+
 ## ✨ Key Features
 
 ### 🔌 Hub Connectivity & Control

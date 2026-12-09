@@ -20,13 +20,13 @@ class HubSettingsConfigurable : BoundSearchableConfigurable("LEGO Hub", "dev.jbp
                 textFieldWithBrowseButton(FileChooserDescriptorFactory.singleFile().withTitle("Select Node.js Executable"), null)
                     .bindText({ pending.nodePath }, { pending.nodePath = it.trim() })
                     .align(AlignX.FILL)
-                    .comment("Blank = auto-detect (PATH, nvm, Homebrew, Volta). Node.js 22 or newer.")
+                    .comment("Blank = auto-detect the first Node.js 22 or newer (PATH, nvm, Homebrew, Volta).")
             }
             row("bridge.js:") {
                 textFieldWithBrowseButton(FileChooserDescriptorFactory.singleFile().withTitle("Select bridge.js"), null)
                     .bindText({ pending.bridgePath }, { pending.bridgePath = it.trim() })
                     .align(AlignX.FILL)
-                    .comment("Blank = default. Changing either path restarts the bridge.")
+                    .comment("Blank = bundled bridge. Changing either path restarts the bridge.")
             }
         }
         group("Hub Connection") {

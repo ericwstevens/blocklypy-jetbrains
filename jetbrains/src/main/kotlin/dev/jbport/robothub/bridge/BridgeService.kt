@@ -1,5 +1,7 @@
 package dev.jbport.robothub.bridge
 
+import com.intellij.ide.BrowserUtil
+import com.intellij.notification.NotificationAction
 import com.intellij.notification.NotificationGroupManager
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
@@ -10,9 +12,11 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.openapi.options.ShowSettingsUtil
 import com.intellij.openapi.project.ProjectManager
 import com.intellij.util.EnvironmentUtil
 import dev.jbport.robothub.settings.HubSettings
+import dev.jbport.robothub.settings.HubSettingsConfigurable
 import dev.jbport.robothub.settings.HubSettingsState
 import dev.jbport.robothub.settings.WireSettings
 import dev.jbport.robothub.ui.BridgeDialogs
@@ -72,6 +76,10 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
     /** Set while [restart] shuts the current process down on purpose (no crash handling). */
     @Volatile private var stopping = false
     private var supervisor: Job? = null
+    /** `node --version` results, once per executable. */
+    private val nodeProbe = NodeVersionProbe()
+    /** The Node problem the last balloon was about ([failNode]). */
+    @Volatile private var nodeProblemNotified: String? = null
     private val restartMutex = Mutex()
 
     private val refreshLock = Any()
@@ -161,16 +169,26 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
         var backoff = INITIAL_BACKOFF_MS
         while (cs.isActive && !disposed && !stopping) {
             val settings = HubSettings.getInstance().snapshot()
-            val node = BridgeLocator.findNode(settings.nodePath, shellPath())
+            val nodeResolution = BridgeLocator.resolveNode(
+                settings.nodePath,
+                BridgeLocator.nodeCandidates(shellPath(), System::getenv),
+                nodeProbe::version,
+            )
+            if (nodeResolution !is NodeResolution.Found) {
+                failNode(nodeResolution)
+                return
+            }
+            nodeProblemNotified = null
+            val node = nodeResolution.node
             val script = BridgeLocator.findBridgeScript(settings.bridgePath)
-            if (node == null || script == null) {
-                val reason = when {
-                    node == null && settings.nodePath.isNotBlank() -> "Node.js not found at ${settings.nodePath} (Settings ▸ Tools ▸ LEGO Hub)"
-                    node == null -> "Node.js not found (install node or set it in Settings ▸ Tools ▸ LEGO Hub)"
-                    settings.bridgePath.isNotBlank() -> "bridge.js not found at ${settings.bridgePath} (Settings ▸ Tools ▸ LEGO Hub)"
-                    else -> "bridge.js not found (set -D${BridgeLocator.BRIDGE_PROPERTY} or ${BridgeLocator.BRIDGE_ENV})"
-                }
-                fail(reason)
+            if (script == null) {
+                fail(
+                    if (settings.bridgePath.isNotBlank()) {
+                        "bridge.js not found at ${settings.bridgePath} (Settings ▸ Tools ▸ LEGO Hub)"
+                    } else {
+                        "the plugin's bundled bridge is missing (reinstall the plugin, or set -D${BridgeLocator.BRIDGE_PROPERTY} or ${BridgeLocator.BRIDGE_ENV})"
+                    },
+                )
                 return
             }
             val startedAt = System.currentTimeMillis()
@@ -238,6 +256,28 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
                 if (proc.process.isAlive) proc.destroy()
             }
         }
+    }
+
+    /**
+     * No usable Node.js: [BridgeState.Failed] every time, but the balloon only once per distinct problem (same path
+     * and version), so restarts and repeated Connect clicks do not stack balloons. A working Node resets it.
+     */
+    private fun failNode(resolution: NodeResolution) {
+        val detail = resolution.describe()
+        thisLogger().warn("Robot Hub bridge: Node.js ${NodeVersion.MIN_MAJOR}+ needed. $detail")
+        _state.value = BridgeState.Failed("Node.js ${NodeVersion.MIN_MAJOR} or newer is needed. $detail")
+        val key = resolution.toString()
+        if (nodeProblemNotified == key) return
+        nodeProblemNotified = key
+        NotificationGroupManager.getInstance().getNotificationGroup(NOTIFICATION_GROUP)
+            .createNotification(NODE_NEEDED_TITLE, detail, NotificationType.WARNING)
+            .addAction(
+                NotificationAction.createSimple("Open Settings") {
+                    ShowSettingsUtil.getInstance().showSettingsDialog(null, HubSettingsConfigurable::class.java)
+                },
+            )
+            .addAction(NotificationAction.createSimple("Download Node.js") { BrowserUtil.browse(NODE_DOWNLOAD_URL) })
+            .notify(null)
     }
 
     private fun fail(reason: String) {
@@ -345,6 +385,8 @@ class BridgeService(private val cs: CoroutineScope) : Disposable {
 
     companion object {
         const val NOTIFICATION_GROUP = "Robot Hub"
+        const val NODE_NEEDED_TITLE = "Node.js ${NodeVersion.MIN_MAJOR} or newer is needed for the LEGO hub connection"
+        const val NODE_DOWNLOAD_URL = "https://nodejs.org/en/download"
         private const val SET_FILTER_METHOD = "deviceNotifications.setFilter"
         private const val INITIAL_BACKOFF_MS = 1_000L
         private const val MAX_BACKOFF_MS = 30_000L

@@ -1,5 +1,6 @@
 package dev.jbport.robothub.bridge
 
+import com.intellij.openapi.application.PathManager
 import com.intellij.openapi.diagnostic.logger
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.SupervisorJob
@@ -8,18 +9,23 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.nio.file.Path
 import java.util.concurrent.TimeUnit
 
-/** Finds the `node` binary and `bridge.js` (see [nodeCandidates], [findBridgeScript]). */
+/** Finds the `node` binary ([nodeCandidates], [resolveNode]) and `bridge.js` ([findBridgeScript]). */
 object BridgeLocator {
     const val NODE_ENV = "JBPORT_NODE"
     const val BRIDGE_ENV = "JBPORT_BRIDGE_JS"
     const val BRIDGE_PROPERTY = "jbport.bridge.js"
 
-    /** `$JBPORT_NODE`, else `node` on PATH, else common nvm / Homebrew / Volta / system locations. */
+    /** Where build.gradle.kts puts `dist/bridge-pkg` inside the installed plugin directory. */
+    const val PACKAGED_BRIDGE = "bridge/dist/bridge.js"
+
+    /** First executable of [nodeCandidates], without a version check (tests and tools). */
     fun findNode(path: String? = System.getenv("PATH"), env: (String) -> String? = System::getenv): File? =
         nodeCandidates(path, env).firstOrNull { it.isFile && it.canExecute() }
 
+    /** `$JBPORT_NODE`, then `node` on PATH, then common nvm (newest first) / Homebrew / Volta / system locations. */
     internal fun nodeCandidates(path: String?, env: (String) -> String?): Sequence<File> = sequence {
         env(NODE_ENV)?.takeIf { it.isNotBlank() }?.let { yield(File(it)) }
         val exe = if (System.getProperty("os.name").startsWith("Windows")) "node.exe" else "node"
@@ -39,18 +45,56 @@ object BridgeLocator {
         name.removePrefix("v").split('.').take(3).map { it.toLongOrNull() ?: 0 }
             .fold(0L) { acc, n -> acc * 100_000 + n }
 
-    /** [override] (settings) if not blank, else system property `jbport.bridge.js` (set by `runIde`), else `$JBPORT_BRIDGE_JS`. */
-    fun findBridgeScript(override: String? = null): File? {
-        if (!override.isNullOrBlank()) return File(override.trim()).takeIf { it.isFile }
-        return listOfNotNull(System.getProperty(BRIDGE_PROPERTY), System.getenv(BRIDGE_ENV))
-            .filter { it.isNotBlank() }.map(::File).firstOrNull { it.isFile }
+    /**
+     * The Node.js to run the bridge with. A non-blank [override] (settings) is the only one tried. Otherwise the first
+     * of [candidates] that is an executable Node 22+; if none is, the first executable found is reported as
+     * [NodeResolution.Unsupported]. [versionOf] runs `node --version` (blocking, see [NodeVersionProbe]).
+     */
+    fun resolveNode(override: String?, candidates: Sequence<File>, versionOf: (File) -> NodeVersion?): NodeResolution {
+        if (!override.isNullOrBlank()) {
+            val node = File(override.trim())
+            if (!node.isFile || !node.canExecute()) return NodeResolution.Missing(override.trim())
+            val version = versionOf(node)
+            return if (version != null && version.isSupported) NodeResolution.Found(node, version) else NodeResolution.Unsupported(node, version)
+        }
+        var firstUnsupported: NodeResolution.Unsupported? = null
+        for (node in candidates.filter { it.isFile && it.canExecute() }.distinctBy { canonical(it) }) {
+            val version = versionOf(node)
+            if (version != null && version.isSupported) return NodeResolution.Found(node, version)
+            if (firstUnsupported == null) firstUnsupported = NodeResolution.Unsupported(node, version)
+        }
+        return firstUnsupported ?: NodeResolution.Missing(null)
     }
 
-    /** [override] (settings) if not blank, else [findNode]. */
-    fun findNode(override: String?, path: String?): File? {
-        if (!override.isNullOrBlank()) return File(override.trim()).takeIf { it.isFile && it.canExecute() }
-        return findNode(path)
+    private fun canonical(file: File): String = runCatching { file.canonicalPath }.getOrDefault(file.absolutePath)
+
+    /**
+     * Lookup order: [override] (settings; when set, nothing else is tried) → system property `jbport.bridge.js`
+     * ([property], `runIde -PdevBridge`) → `$JBPORT_BRIDGE_JS` ([env]) → the copy shipped in the plugin ([packaged]).
+     */
+    fun findBridgeScript(
+        override: String? = null,
+        property: String? = System.getProperty(BRIDGE_PROPERTY),
+        env: String? = System.getenv(BRIDGE_ENV),
+        packaged: () -> File? = ::packagedBridgeScript,
+    ): File? {
+        if (!override.isNullOrBlank()) return File(override.trim()).takeIf { it.isFile }
+        listOfNotNull(property, env).filter { it.isNotBlank() }.map { File(it.trim()) }.firstOrNull { it.isFile }?.let { return it }
+        return packaged()?.takeIf { it.isFile }
     }
+
+    /** `<plugin dir>/bridge/dist/bridge.js` of the installed plugin (or the runIde / test sandbox), if present. */
+    fun packagedBridgeScript(): File? =
+        pluginDirectory(PathManager.getJarForClass(BridgeLocator::class.java))?.resolve(PACKAGED_BRIDGE)?.toFile()?.takeIf { it.isFile }
+
+    /**
+     * The plugin directory, from the jar this class was loaded from (`<plugin dir>/lib/<jar>`, or `lib/modules/<jar>`).
+     * Found this way rather than through the plugin descriptor (`PluginManagerCore.getPlugin` and friends are
+     * internal API in 2026.3), and it needs no plugin ID. Null when the classes do not come from a plugin jar.
+     */
+    internal fun pluginDirectory(classJar: Path?): Path? =
+        generateSequence(classJar?.parent) { it.parent }.take(2)
+            .firstOrNull { it.fileName?.toString() == "lib" }?.parent
 }
 
 /**

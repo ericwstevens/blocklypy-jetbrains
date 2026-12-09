@@ -1,4 +1,5 @@
 import org.jetbrains.intellij.platform.gradle.TestFrameworkType
+import org.jetbrains.intellij.platform.gradle.tasks.PrepareSandboxTask
 
 plugins {
     id("java")
@@ -47,9 +48,30 @@ intellijPlatform {
     }
 }
 
-// Phase 2: until the bridge is packaged (Phase 7), runIde and tests use the repo's dist/bridge.js
-// (`npm run build:bridge` in the repo root).
 val repoRoot: String = layout.projectDirectory.asFile.parentFile.absolutePath
+
+// Phase 7: the self-contained bridge folder (`npm run package:bridge` → dist/bridge-pkg) ships as a plain directory
+// <plugin dir>/bridge/ next to lib/ (Node needs real files, not jar entries). BridgeLocator finds it at
+// <plugin dir>/bridge/dist/bridge.js. Every sandbox (runIde, tests, buildPlugin's zip) gets the same copy.
+val bridgePkgDir = file("$repoRoot/dist/bridge-pkg")
+val bridgePkgCheck = file("$repoRoot/dist/bridge-pkg/dist/bridge.js")
+tasks.withType<PrepareSandboxTask>().configureEach {
+    inputs.files(fileTree(bridgePkgDir)).withPropertyName("bridgePkg")
+    val check = bridgePkgCheck // a local, so the action does not capture the script object (configuration cache)
+    doFirst {
+        if (!check.isFile) {
+            throw GradleException(
+                "Packaged bridge not found ($check). Build it first in the repo root: `npm run package:bridge`.",
+            )
+        }
+    }
+    from(bridgePkgDir) {
+        into(pluginName.map { "$it/bridge" })
+        exclude("**/.DS_Store")
+        filePermissions { unix("rw-r--r--") }
+        dirPermissions { unix("rwxr-xr-x") }
+    }
+}
 
 // Phase 5: the upstream webview bundles (webpack's webviewConfig → dist/webview), codicons, the page assets and
 // the JCEF shim are copied into the plugin resources under /webview/ (served by dev.jbport.robothub.webview).
@@ -91,7 +113,11 @@ tasks {
         dependsOn(copyWebviewAssets)
     }
     runIde {
-        systemProperty("jbport.bridge.js", "$repoRoot/dist/bridge.js")
+        // runIde uses the packaged bridge in the sandbox like an installed plugin. `./gradlew runIde -PdevBridge`
+        // uses the repo's dist/bridge.js instead (`npm run build:bridge` only, no package:bridge round trip).
+        if (providers.gradleProperty("devBridge").isPresent) {
+            systemProperty("jbport.bridge.js", "$repoRoot/dist/bridge.js")
+        }
         systemProperty("jbport.webview.test", "true")
         systemProperty("jbport.webview.testPanel", "true")
     }
