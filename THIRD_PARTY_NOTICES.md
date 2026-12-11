@@ -10,18 +10,19 @@ BlocklyPy Commander by Attila Farago (<https://github.com/afarago/blocklypy-vsco
 
 Licenses outside MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, CC0-1.0, Python-2.0, and packages without a license file:
 
+- `await-notify@1.0.1`: no license file in the package (license `ISC`)
 - `isarray@1.0.0`: no license file in the package (license `MIT`)
 - `pako@1.0.11`: license `(MIT AND Zlib)` (embedded in blocklypy)
 - Graphviz (compiled to WebAssembly): license `EPL-1.0`, embedded in `@hpcc-js/wasm-graphviz@1.12.1`. The WASM binary is inlined in dist/index.js. The npm package carries no Graphviz license text or version number; see https://graphviz.org/license/ and https://github.com/hpcc-systems/hpcc-js-wasm.
 
 ## Summary
 
-63 packages, 1 embedded component.
+65 packages, 1 embedded component.
 
 | License | Packages |
 | --- | ---: |
-| MIT | 54 |
-| ISC | 3 |
+| MIT | 55 |
+| ISC | 4 |
 | Apache-2.0 | 2 |
 | (MIT AND Zlib) | 1 |
 | (MIT OR GPL-3.0-or-later) | 1 |
@@ -57,6 +58,8 @@ Licenses outside MIT, ISC, BSD-2-Clause, BSD-3-Clause, Apache-2.0, 0BSD, CC0-1.0
 | @serialport/stream | 12.0.0 | MIT | bridge | <https://github.com/serialport/node-serialport> |
 | @stoprocent/bluetooth-hci-socket | 2.2.3 | MIT | native addon | <https://github.com/stoprocent/node-bluetooth-hci-socket> |
 | @stoprocent/noble | 2.3.6 | MIT | bridge; native addon | <https://github.com/stoprocent/noble> |
+| @vscode/debugadapter | 1.68.0 | MIT | bridge | <https://github.com/microsoft/vscode-debugadapter-node> |
+| await-notify | 1.0.1 | ISC | bridge | <https://github.com/davidaq/node-await-notify> |
 | base64-js | 1.5.1 | MIT | embedded in blocklypy | <https://github.com/beatgammit/base64-js> |
 | blocklypy | 0.1.11 | MIT | bridge | <https://github.com/afarago/blocklypy> |
 | buffer | 6.0.3 | MIT | embedded in blocklypy | <https://github.com/feross/buffer> |
@@ -1511,6 +1514,22 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### MIT: `@vscode/debugadapter@1.68.0`
+
+```text
+Copyright (c) Microsoft Corporation
+
+All rights reserved.
+
+MIT License
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED *AS IS*, WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+```
+
 ### MIT: `base64-js@1.5.1`
 
 ```text
@@ -2158,6 +2177,42 @@ OTHER DEALINGS IN THE SOFTWARE.
 ## Additional notices
 
 NOTICE and third-party notice files that these packages ship, reproduced as is.
+
+### `@vscode/debugadapter@1.68.0`
+
+```text
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+For Microsoft vscode-debugadapter-node
+
+This project incorporates material from the project(s) listed below (collectively, “Third Party Code”).
+Microsoft is not the original author of the Third Party Code.  The original copyright notice and license
+under which Microsoft received such Third Party Code are set out below. This Third Party Code is licensed
+to you under their original license terms set forth below.  Microsoft reserves all other rights not expressly
+granted, whether by implication, estoppel or otherwise.
+
+1.       DefinitelyTyped version 0.0.1 (https://github.com/borisyankov/DefinitelyTyped)
+
+This project is licensed under the MIT license.
+Copyrights are respective of each contributor listed at the beginning of each definition file.
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
 
 ### `monaco-editor@0.52.2`
 

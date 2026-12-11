@@ -14,6 +14,8 @@ All significant updates to the "blocklypy" extension are tracked in this file.
   under the debugger, because each one checks in with the computer.
 - Bridge: `debug.*` RPC methods and notifications drive the upstream debug
   tunnel (see `docs/rpc-protocol.md`).
+- `THIRD_PARTY_NOTICES.md` now lists the debugger's bundled packages
+  (`@vscode/debugadapter`, `await-notify`), so the CI notices check passes.
 - Debugging works on Pybricks firmware 4.x: the hub-side debug module creates
   `AppData` with the 4.x API (and still falls back to 3.x), and the host ignores
   the extra AppData events 4.x sends.
