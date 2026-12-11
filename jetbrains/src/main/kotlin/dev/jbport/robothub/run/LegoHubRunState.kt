@@ -7,6 +7,7 @@ import com.intellij.execution.Executor
 import com.intellij.execution.configurations.RunProfileState
 import com.intellij.execution.filters.TextConsoleBuilderFactory
 import com.intellij.execution.process.ProcessEvent
+import com.intellij.execution.ui.ConsoleView
 import com.intellij.execution.process.ProcessHandler
 import com.intellij.execution.process.ProcessListener
 import com.intellij.execution.process.ProcessOutputTypes
@@ -44,18 +45,58 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class LegoHubRunState(private val env: ExecutionEnvironment, private val config: LegoHubRunConfiguration) : RunProfileState {
     override fun execute(executor: Executor, runner: ProgramRunner<*>): ExecutionResult {
-        val project = env.project
-        val file = config.resolvedFile()?.takeIf { Files.isRegularFile(it) }
-            ?: throw ExecutionException("Python file not found: ${config.scriptPath.ifBlank { "(none)" }}")
-        val slot = config.slotNumber()
-        val builder = TextConsoleBuilderFactory.getInstance().createBuilder(project)
-        builder.addFilter(HubTracebackFilter(project, file))
-        builder.addFilter(OpenHubToolWindowFilter(project))
-        val console = builder.console
-        val handler = HubProgramProcessHandler(project, file, slot, config.autoConnect)
+        val file = programFile()
+        val console = createConsole(file)
+        val handler = createHandler(file, CompileAndRunLauncher)
         console.attachToProcess(handler)
         return DefaultExecutionResult(console, handler)
     }
+
+    /** The program file; throws when it does not exist. */
+    fun programFile(): Path = config.resolvedFile()?.takeIf { Files.isRegularFile(it) }
+        ?: throw ExecutionException("Python file not found: ${config.scriptPath.ifBlank { "(none)" }}")
+
+    /** The run console with hub traceback links (shared by Run and Debug). */
+    fun createConsole(file: Path): ConsoleView {
+        val project = env.project
+        val builder = TextConsoleBuilderFactory.getInstance().createBuilder(project)
+        builder.addFilter(HubTracebackFilter(project, file))
+        builder.addFilter(OpenHubToolWindowFilter(project))
+        return builder.console
+    }
+
+    fun createHandler(file: Path, launcher: HubProgramLauncher): HubProgramProcessHandler =
+        HubProgramProcessHandler(env.project, file, config.slotNumber(), config.autoConnect, launcher)
+}
+
+/**
+ * How [HubProgramProcessHandler] starts and stops its program: `compileAndRun` ([CompileAndRunLauncher]) or a
+ * debug session. Everything else (connecting, unsaved buffers, output, stdin, end of run) is shared.
+ */
+interface HubProgramLauncher {
+    /** "Running" / "Debugging", for console messages. */
+    val verb: String
+
+    /**
+     * Compiles and starts [file]; returns once the program runs, with the HubOS slot used (or null).
+     * Throw [HubLaunchException] with a user-facing message, or [RpcException] (described by the handler).
+     */
+    suspend fun launch(file: Path, slot: Int?, documents: List<DocumentText>): Int?
+
+    /** Stops the running program; the handler then waits for `programState: finished`. */
+    suspend fun stop()
+}
+
+/** A failed launch with a message for the console as is. */
+class HubLaunchException(message: String, cause: Throwable? = null) : Exception(message, cause)
+
+object CompileAndRunLauncher : HubProgramLauncher {
+    override val verb = "Running"
+
+    override suspend fun launch(file: Path, slot: Int?, documents: List<DocumentText>): Int? =
+        BridgeService.getInstance().api().compileAndRun(file.toString(), slot, documents).slot
+
+    override suspend fun stop() = BridgeService.getInstance().api().stop()
 }
 
 /**
@@ -67,6 +108,7 @@ class HubProgramProcessHandler(
     val file: Path,
     private val slot: Int?,
     private val autoConnect: Boolean,
+    private val launcher: HubProgramLauncher = CompileAndRunLauncher,
 ) : ProcessHandler() {
     enum class Phase { CONNECTING, COMPILING, RUNNING, DONE }
 
@@ -98,10 +140,10 @@ class HubProgramProcessHandler(
         val bridge = BridgeService.getInstance()
         var code = 1
         try {
-            system("Running ${file.fileName} on the hub…\n")
+            system("${launcher.verb} ${file.fileName} on the hub…\n")
             val device = HubSessionService.getInstance().ensureConnected(autoConnect) { system("$it\n") }
             system("Hub: ${HubLabels.name(device)} (${HubLabels.type(device)})\n")
-            val api = bridge.api()
+            bridge.api()
             val documents = unsavedDocuments()
             val headerSlot = slot ?: readAction { headerSlot() }
             if (stopRequested.get()) {
@@ -112,10 +154,10 @@ class HubProgramProcessHandler(
             code = coroutineScope {
                 val events = launch(start = CoroutineStart.UNDISPATCHED) { bridge.events.collect { onEvent(it) } }
                 try {
-                    val r = api.compileAndRun(file.toString(), headerSlot, documents)
+                    val usedSlot = launcher.launch(file, headerSlot, documents)
                     started = true
                     phase = Phase.RUNNING
-                    if (device.os.equals("hubos", ignoreCase = true)) r.slot?.let { system("Started in slot $it.\n") }
+                    if (device.os.equals("hubos", ignoreCase = true)) usedSlot?.let { system("Started in slot $it.\n") }
                     if (stopRequested.get()) service.cs.launch(Dispatchers.IO) { stopAndWait() }
                     val writer = launch { for (text in inputs) sendInput(text) }
                     try {
@@ -135,6 +177,8 @@ class HubProgramProcessHandler(
             service.notifyNoHub(e.message ?: "No hub connected.")
         } catch (e: RpcException) {
             error(describe(e) + "\n")
+        } catch (e: HubLaunchException) {
+            error(e.message + "\n")
         } catch (e: Exception) {
             thisLogger().warn("LEGO Hub run failed", e)
             error("Run failed: ${e.message}\n")
@@ -226,11 +270,20 @@ class HubProgramProcessHandler(
 
     private suspend fun sendStop() {
         try {
-            BridgeService.getInstance().api().stop()
-        } catch (e: RpcException) {
+            launcher.stop()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
             thisLogger().info("LEGO Hub: stop failed: $e")
             exit.complete(0)
         }
+    }
+
+    /** The program ended in a way only the launcher knows about (e.g. the debug session terminated). */
+    fun programEnded(code: Int, message: String?) {
+        if (exit.isCompleted) return
+        message?.let { if (code == 0) system("$it\n") else error("$it\n") }
+        exit.complete(code)
     }
 
     override fun destroyProcessImpl() {

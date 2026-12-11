@@ -42,6 +42,7 @@ object RpcErrorCodes {
     const val CONNECT_FAILED = -32012
     const val NOT_SUPPORTED = -32013
     const val NOT_RUNNING = -32014
+    const val NO_DEBUG_SESSION = -32015
     const val COMPILE_ERROR = -32020
     const val RUN_ERROR = -32021
     const val CONVERT_ERROR = -32022

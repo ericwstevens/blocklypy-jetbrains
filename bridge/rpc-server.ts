@@ -19,6 +19,8 @@ import { hasState, onStateChange, StateProp } from '../src/logic/state';
 import { plotManager } from '../src/plot/plot';
 import { HUBOS_SPIKE_SLOTS } from '../src/spike';
 import { createTemplate, runAutodetect } from './autodetect';
+import { DebugController } from './debug';
+import { debugInstrumentation } from '../src/debug-tunnel/compile-helper';
 import { analyzeImports, convertLegoFile } from './convert';
 import { plotClear, plotExport, PlotExportParams, plotSnapshot } from './datalog';
 import {
@@ -38,6 +40,10 @@ import {
     ClientNotifications,
     CompileAndRunParams,
     CompileAndRunResult,
+    DebugSetBreakpointsParams,
+    DebugSetVariableParams,
+    DebugStartParams,
+    DebugStartResult,
     ConnectParams,
     ConnectResult,
     ConnectionStateValue,
@@ -122,6 +128,13 @@ export const IMPLEMENTED_METHODS: string[] = [
     Methods.PlotExport,
     Methods.DeviceNotificationsFields,
     Methods.DeviceNotificationsSetFilter,
+    Methods.DebugStart,
+    Methods.DebugSetBreakpoints,
+    Methods.DebugContinue,
+    Methods.DebugStep,
+    Methods.DebugPause,
+    Methods.DebugSetVariable,
+    Methods.DebugStop,
 ];
 
 /** setting whose change re-arms device notifications (upstream HubOS client's Config.onChanged) */
@@ -184,6 +197,7 @@ export class BridgeServer {
     };
     private running = false;
     private runBusy = false;
+    private readonly debugger = new DebugController((method, params) => this.notify(method, params));
     /** what the current (or last) run is: set when it starts running */
     private runMode: ProgramMode = 'program';
     /** repl.open sent the start command; the next "running" is the REPL */
@@ -405,6 +419,7 @@ export class BridgeServer {
                 break;
             case StateProp.Connected:
                 this.setConnection(value ? 'connected' : 'disconnected');
+                if (!value) this.debugger.end('disconnected');
                 break;
             case StateProp.Compiling:
                 if (value) this.programState('compiling');
@@ -420,6 +435,7 @@ export class BridgeServer {
                     this.replPending = false;
                     this.runMode = repl ? 'repl' : 'program';
                     this.programState('running', {}, this.runMode);
+                    if (!repl) this.debugger.programStarted();
                 }
                 if (!value && this.running) {
                     // the traceback's diagnostic is emitted on a timer after its last line
@@ -446,6 +462,7 @@ export class BridgeServer {
         if (e && mode === 'program')
             this.programState('error', { file: e.filename, line: e.line, message: e.message }, mode);
         else this.programState('finished', {}, mode);
+        if (mode === 'program') this.debugger.runEnded(!!e);
     }
 
     // ------------------------------------------------------------ lifecycle
@@ -559,6 +576,15 @@ export class BridgeServer {
         handle(Methods.DeviceNotificationsSetFilter, (p: DeviceNotificationsSetFilterParams) =>
             this.deviceNotificationsSetFilter(p),
         );
+        handle(Methods.DebugStart, (p: DebugStartParams) => this.debugStart(p));
+        handle(Methods.DebugSetBreakpoints, (p: DebugSetBreakpointsParams) =>
+            this.debugger.setBreakpoints(p?.file, p?.lines),
+        );
+        handle(Methods.DebugContinue, () => this.debugger.resume(false));
+        handle(Methods.DebugStep, () => this.debugger.resume(true));
+        handle(Methods.DebugPause, () => this.debugger.pause());
+        handle(Methods.DebugSetVariable, (p: DebugSetVariableParams) => this.debugger.setVariable(p?.name, p?.value));
+        handle(Methods.DebugStop, () => this.debugger.stop());
         handle(Methods.SettingsUpdate, async (p: SettingsUpdateParams) => {
             const flagsBefore = JSON.stringify(settings.get(FEATURE_FLAGS_KEY));
             this.applySettings(p?.settings);
@@ -715,6 +741,32 @@ export class BridgeServer {
     }
 
     private async compileAndRun(p: CompileAndRunParams): Promise<CompileAndRunResult> {
+        if (this.debugger.active) throw new RpcError(ErrorCodes.Busy, 'a debug session is active');
+        return this.runProgram(p);
+    }
+
+    /** debug.start: the compileAndRun pipeline with the debug tunnel (docs/rpc-protocol.md). */
+    private async debugStart(p: DebugStartParams): Promise<DebugStartResult> {
+        if (!p?.file || typeof p.file !== 'string')
+            throw new RpcError(ErrorCodes.InvalidParams, 'file is required');
+        if (p.breakpoints !== undefined && !Array.isArray(p.breakpoints))
+            throw new RpcError(ErrorCodes.InvalidParams, 'breakpoints must be an array');
+        const client = this.requireClient();
+        if (this.debugger.active || this.runBusy || this.replPending)
+            throw new RpcError(ErrorCodes.Busy, 'a run or debug session is already in progress');
+        const sessionId = this.debugger.begin(client, path.resolve(p.file), p);
+        try {
+            await this.runProgram(p, true);
+        } catch (e) {
+            this.debugger.abort();
+            throw e;
+        }
+        // the response is written before the held debug.* notifications are released
+        setImmediate(() => this.debugger.release());
+        return { sessionId };
+    }
+
+    private async runProgram(p: CompileAndRunParams, debug = false): Promise<CompileAndRunResult> {
         if (!p?.file || typeof p.file !== 'string')
             throw new RpcError(ErrorCodes.InvalidParams, 'file is required');
         if (p.documents !== undefined && !Array.isArray(p.documents))
@@ -741,13 +793,16 @@ export class BridgeServer {
             __setActiveDocument({ fsPath: file, content, languageId: 'python' });
             setTracebackProgram(file);
 
-            const args: runOptions = { noDebug: true, slot: p.slot };
+            const args: runOptions = { noDebug: !debug, slot: p.slot };
             try {
                 await runPhase1Async(args);
             } catch (e) {
                 this.failRun(file, e);
                 throw new RpcError(ErrorCodes.CompileError, errMessage(e), { file });
+            } finally {
+                debugInstrumentation.allLines = false;
             }
+            if (debug) this.debugger.afterCompile();
             try {
                 await runPhase2Async(args);
             } catch (e) {

@@ -31,10 +31,6 @@ const OVERRIDES = {
         'blocklypy-viewer-provider.ts',
     ),
     [path.join(SRC, 'views', 'DatalogView')]: path.join(OVR, 'datalog-view.ts'),
-    [path.join(SRC, 'debug-tunnel', 'debugtunnel-appdata-helper')]: path.join(
-        OVR,
-        'debugtunnel-appdata-helper.ts',
-    ),
 };
 
 /**

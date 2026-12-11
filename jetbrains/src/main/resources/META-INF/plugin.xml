@@ -25,6 +25,9 @@
                                 implementation="dev.jbport.robothub.statusbar.HubStatusBarWidgetFactory"/>
         <configurationType implementation="dev.jbport.robothub.run.LegoHubRunConfigurationType"/>
         <runConfigurationProducer implementation="dev.jbport.robothub.run.LegoHubRunConfigurationProducer"/>
+        <!-- Debug ▸ for LEGO Hub run configurations (Pybricks hubs) and its line breakpoints in hub sources. -->
+        <programRunner implementation="dev.jbport.robothub.debug.LegoHubDebugRunner"/>
+        <xdebugger.breakpointType implementation="dev.jbport.robothub.debug.PybricksLineBreakpointType"/>
         <fileEditorProvider implementation="dev.jbport.robothub.webview.WebviewTestEditorProvider"/>
         <fileType name="LEGO Project" implementationClass="dev.jbport.robothub.lego.LegoProjectFileType" fieldName="INSTANCE"
                   extensions="llsp3;llsp;lms;lmsp;ev3;ev3m;rbf;proj"/>

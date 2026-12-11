@@ -72,6 +72,9 @@ export async function handleIncomingAIPPDebug(message: DebugMessage): Promise<vo
             break;
         }
 
+        case DebugSubCode.SetVariableResponse: // JB-PORT
+            DebugTunnel.onSetVariableResponse?.();
+            break;
         case DebugSubCode.ContinueResponse: {
             const message1 = message as DebugMessage & { step: boolean };
             const step = message1.step;

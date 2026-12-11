@@ -26,7 +26,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 
 ```json
 → {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1,"workspaceRoots":["/proj"],"settings":{"blocklypy-vscode.autoconnect-last-device":false},"clientInfo":{"name":"PyCharm","version":"2026.3"}}}
-← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update","convert","analyzeImports","autodetect","autodetect.createTemplate","plot.get","plot.clear","plot.export","deviceNotifications.fields","deviceNotifications.setFilter"],"layers":["ble","usb"]}}}
+← {"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1,"bridgeVersion":"0.8.4","capabilities":{"methods":["initialize","shutdown","ping","scan","connect","disconnect","compileAndRun","start","stop","slots.list","slots.move","slots.clear","repl.open","repl.write","repl.close","stdin.write","settings.update","convert","analyzeImports","autodetect","autodetect.createTemplate","plot.get","plot.clear","plot.export","deviceNotifications.fields","deviceNotifications.setFilter","debug.start","debug.setBreakpoints","debug.continue","debug.step","debug.pause","debug.setVariable","debug.stop"],"layers":["ble","usb"]}}}
 ```
 
 ## 3. Error codes
@@ -51,6 +51,7 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 | -32020 | CompileError | Compilation failed (`data.file`); details also in `stderr` + `diagnostic`. |
 | -32021 | RunError | Upload/start failed (`data.file`), or the hub refused/failed a slot operation. |
 | -32022 | ConvertError | `convert`/`analyzeImports` failed: blocklypy, the Python import parser or Graphviz threw (`message` = its text, `data.file`). |
+| -32015 | NoDebugSession | `debug.*` (other than `debug.start`, `debug.setBreakpoints`) with no debug session, or `debug.continue`/`step`/`setVariable` while the program is not stopped. |
 | -32030 | FileNotFound | Program / LEGO / entry file unreadable and no buffer (`documents`, `contentBase64`) given. |
 
 ```json
@@ -203,6 +204,48 @@ Source of truth for the IDE plugin (Kotlin `BridgeService`) and the Node bridge 
 ← {"jsonrpc":"2.0","id":5,"result":{"deviceId":"pybricks-ble:Ruby-v1","file":"/proj/main.py","filename":"program.mpy","slot":0,"size":212}}
 ```
 
+### Debugging (`debug.*`)
+
+The upstream debug tunnel (`src/debug-tunnel/`): the program is compiled with trap calls inserted on eligible lines and run on a **Pybricks** hub over the AppData channel. Each trap reports the line and a snapshot of local variables; the bridge decides whether to stop (breakpoint, step, pause) or resume the hub at once. HubOS hubs answer `NotSupported`. One session at a time; it ends when the program ends, the hub disconnects, or `debug.stop`.
+
+| Method | Params | Result |
+|---|---|---|
+| `debug.start` | `{file, documents?: [{path, text}], breakpoints?: [{file, lines: number[]}], stopOnEntry?: false}` | `{sessionId}` once the program **started** (same pipeline and `programState`/`stdout`/`diagnostic` notifications as `compileAndRun`). Errors: `NotConnected`, `NotSupported` (not Pybricks), `Busy` (a run or session already active), `CompileError`, `RunError`, `FileNotFound`. The bridge turns on the debug feature flag it needs for the session itself. |
+| `debug.setBreakpoints` | `{file, lines: number[]}` (replaces all breakpoints of `file`; 1-based) | `{breakpoints: [{line, verified}]}`. Allowed with or without a session; `verified` is `false` until compiled, then whether the line can stop. Effective at once (traps are on every eligible line). |
+| `debug.continue` | `{}` | `{}` resume until the next breakpoint |
+| `debug.step` | `{}` | `{}` resume and stop at the next trap (any eligible line) |
+| `debug.pause` | `{}` | `{}` stop at the next trap; `debug.stopped` with `reason: "pause"` follows when the program reaches one |
+| `debug.setVariable` | `{name, value: string}` (Python literal text) | `{variable: DebugVariable}` as the hub now reports it |
+| `debug.stop` | `{}` | `{}` stops the program and ends the session (`debug.terminated` follows) |
+
+`DebugVariable` = `{name, value: string, type: string, children?: DebugVariable[]}`; `value` is display text (strings are quoted), `type` is `int`/`float`/`str`/`bool`/`NoneType`, `children` for containers the hub expanded (the hub currently sends scalars only).
+
+Behaviour notes and limitations:
+- Debug builds instrument **every simple statement that starts a line** (not `def`/`if`/`for`/`try`/…, continuation lines or nested one-liners) of the program and of every imported user module, so breakpoints, `step` and `pause` work on those lines and `debug.setBreakpoints` takes effect at once. Each trap costs a hub round trip (≈0.2-0.5 s over BLE even when it does not stop), so tight loops run slowly under the debugger.
+- Breakpoints work in imported modules of a multi-file project. The hub reports base names only; two modules with the same base name in different folders are ambiguous (the one with a breakpoint on that line wins).
+- A hub trap shows only the variables the line references that were assigned earlier (upstream rule); `debug.setVariable` supports scalar literals (`5`, `1.5`, `'x'`, `True`, `None`) and answers once the hub confirms it (up to 3 s; the hub has a single receive slot, so the next request waits); the hub applies it before running the line.
+- `debug.stopped` and `debug.terminated` that happen before the `debug.start` response is written are held back until it is out, so the response always comes first.
+- `debug.pause` while stopped is a no-op; `stopOnEntry` stops at the first instrumented line (`reason: "entry"`).
+- The mock hub (`--mock`) plays a Pybricks hub for debugging and executes the program straight-line (assignments, `print`; no control flow).
+
+Bridge → IDE notifications (see §6 for `deviceId`):
+
+| Method | Params | When |
+|---|---|---|
+| `debug.breakpointLines` | `{file, lines: number[]}` | After compiling, per instrumented file: the lines that can stop. The IDE may mark other breakpoints invalid. |
+| `debug.breakpoints` | `{file, breakpoints: [{line, verified}]}` | Verification changed (after compile, or first hit). |
+| `debug.stopped` | `{sessionId, reason: "entry"\|"breakpoint"\|"step"\|"pause"\|"exception", file, line, variables: DebugVariable[], message?}` | Program paused on the hub. `file` absolute, `line` 1-based. |
+| `debug.terminated` | `{sessionId, reason: "finished"\|"error"\|"stopped"\|"disconnected"}` | Session over. `programState` still reports the run's end as usual. |
+
+```json
+→ {"jsonrpc":"2.0","id":30,"method":"debug.start","params":{"file":"/proj/main.py","breakpoints":[{"file":"/proj/main.py","lines":[4]}]}}
+← {"jsonrpc":"2.0","method":"debug.breakpointLines","params":{"deviceId":"pybricks-ble:Ruby-v1","file":"/proj/main.py","lines":[1,2,4,5]}}
+← {"jsonrpc":"2.0","id":30,"result":{"sessionId":1}}
+← {"jsonrpc":"2.0","method":"debug.stopped","params":{"deviceId":"pybricks-ble:Ruby-v1","sessionId":1,"reason":"breakpoint","file":"/proj/main.py","line":4,"variables":[{"name":"i","value":"3","type":"int"}]}}
+→ {"jsonrpc":"2.0","id":31,"method":"debug.continue","params":{}}
+← {"jsonrpc":"2.0","method":"debug.terminated","params":{"deviceId":"pybricks-ble:Ruby-v1","sessionId":1,"reason":"finished"}}
+```
+
 ## 5. IDE → bridge notifications
 
 | Method | Params | Meaning |
@@ -229,6 +272,7 @@ Every notification has `deviceId`: the connected (or affected) hub's id, or `nul
 | `status` | `show?, text?, tooltip?` or `message` | Status-bar item / transient status message. |
 | `refresh` | `staleCheck, statusOnly` | Upstream "refresh devices tree" hint; the IDE may re-query. |
 | `ui.progress` | `progressId, kind: "begin"\|"report"\|"end", title?, cancellable?, message?, increment?` | `withProgress` lifecycle; `increment` is percent since last report. Every `begin` gets an `end`. |
+| `debug.*` | see §4 Debugging | Debug session events. |
 | `command` | `command: "promptDeviceNotificationPlotFilter"` (more values may follow; ignore unknown ones) | Upstream ran a command the IDE implements (§4 Device notifications). |
 
 ```json

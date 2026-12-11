@@ -140,6 +140,33 @@ data class DeviceNotificationFields(val filter: String, val fields: List<DeviceN
     }
 }
 
+/** `DebugVariable` of the `debug.*` methods: display [value], hub [type], [children] for containers the hub expanded. */
+data class DebugVariableInfo(val name: String, val value: String, val type: String, val children: List<DebugVariableInfo>) {
+    companion object {
+        fun parse(e: JsonElement?): DebugVariableInfo? {
+            val o = e as? JsonObject ?: return null
+            return DebugVariableInfo(
+                name = o.str("name") ?: return null,
+                value = o.str("value") ?: "",
+                type = o.str("type") ?: "",
+                children = list(o["children"]),
+            )
+        }
+
+        fun list(e: JsonElement?): List<DebugVariableInfo> = (e as? JsonArray)?.mapNotNull { parse(it) } ?: emptyList()
+    }
+}
+
+/** `{line, verified}` of `debug.setBreakpoints` / `debug.breakpoints` (1-based line). */
+data class DebugBreakpointInfo(val line: Int, val verified: Boolean) {
+    companion object {
+        fun list(e: JsonElement?): List<DebugBreakpointInfo> = (e as? JsonArray)?.mapNotNull { b ->
+            val o = b as? JsonObject ?: return@mapNotNull null
+            DebugBreakpointInfo(o.int("line") ?: return@mapNotNull null, o.bool("verified") ?: false)
+        } ?: emptyList()
+    }
+}
+
 /** HubOS program slot (`slots.list`). */
 data class SlotInfo(val slot: Int, val name: String?, val size: Int?, val used: Boolean)
 
@@ -190,6 +217,22 @@ sealed class BridgeEvent {
     ) : BridgeEvent()
     /** Upstream ran a command the IDE implements (`command` notification), e.g. [PROMPT_DEVICE_NOTIFICATION_PLOT_FILTER]. */
     data class Command(override val deviceId: String?, val command: String) : BridgeEvent()
+    /** `debug.breakpointLines`: the lines of [file] the hub can stop on (after compiling). */
+    data class DebugBreakpointLines(override val deviceId: String?, val file: String, val lines: List<Int>) : BridgeEvent()
+    /** `debug.breakpoints`: verification of [file]'s breakpoints changed. */
+    data class DebugBreakpoints(override val deviceId: String?, val file: String, val breakpoints: List<DebugBreakpointInfo>) : BridgeEvent()
+    /** `debug.stopped`; [sessionId] as sent (opaque text), [line] 1-based. */
+    data class DebugStopped(
+        override val deviceId: String?,
+        val sessionId: String?,
+        val reason: String,
+        val file: String,
+        val line: Int,
+        val variables: List<DebugVariableInfo>,
+        val message: String?,
+    ) : BridgeEvent()
+    /** `debug.terminated`: "finished" | "error" | "stopped" | "disconnected". */
+    data class DebugTerminated(override val deviceId: String?, val sessionId: String?, val reason: String) : BridgeEvent()
     data class Unknown(override val deviceId: String?, val method: String, val params: JsonElement?) : BridgeEvent()
 
     companion object {
@@ -224,6 +267,18 @@ sealed class BridgeEvent {
                 "command" -> p.str("command")?.let { Command(dev, it) } ?: Unknown(dev, method, params)
                 "status" -> Status(dev, p.bool("show"), p.str("text"), p.str("tooltip"), p.str("message"))
                 "refresh" -> Refresh(dev, p.bool("staleCheck") ?: false, p.bool("statusOnly") ?: false)
+                "debug.breakpointLines" -> p.str("file")?.let { f ->
+                    DebugBreakpointLines(dev, f, (p["lines"] as? JsonArray)?.mapNotNull { (it as? JsonPrimitive)?.intOrNull } ?: emptyList())
+                } ?: Unknown(dev, method, params)
+                "debug.breakpoints" -> p.str("file")?.let { DebugBreakpoints(dev, it, DebugBreakpointInfo.list(p["breakpoints"])) }
+                    ?: Unknown(dev, method, params)
+                "debug.stopped" -> {
+                    val f = p.str("file")
+                    val line = p.int("line")
+                    if (f == null || line == null) Unknown(dev, method, params)
+                    else DebugStopped(dev, p.str("sessionId"), p.str("reason") ?: "", f, line, DebugVariableInfo.list(p["variables"]), p.str("message"))
+                }
+                "debug.terminated" -> DebugTerminated(dev, p.str("sessionId"), p.str("reason") ?: "")
                 "ui.progress" -> Progress(
                     dev, p["progressId"] ?: JsonNull, p.str("kind") ?: "", p.str("title"),
                     p.bool("cancellable") ?: false, p.str("message"), (p["increment"] as? JsonPrimitive)?.doubleOrNull,
@@ -426,6 +481,71 @@ class BridgeApi(val connection: RpcConnection) {
     /** Stores the filter (labels joined with ", "), re-arms device notifications and resets the plot if it changed. */
     suspend fun deviceNotificationsSetFilter(filter: String) {
         connection.request("deviceNotifications.setFilter", buildJsonObject { put("filter", filter) })
+    }
+
+    /**
+     * `debug.start` (Pybricks hubs): compiles with debug traps and starts the program; resolves once it runs.
+     * [breakpoints] maps absolute file paths to 1-based lines. Returns the session id as text (opaque), or null.
+     */
+    suspend fun debugStart(
+        file: String,
+        documents: List<DocumentText>?,
+        breakpoints: Map<String, List<Int>>,
+        stopOnEntry: Boolean,
+        timeoutMs: Long = 10 * 60_000,
+    ): String? {
+        val r = connection.request("debug.start", buildJsonObject {
+            put("file", file)
+            documents?.let { docs ->
+                put("documents", buildJsonArray {
+                    docs.forEach { d -> add(buildJsonObject { put("path", d.path); put("text", d.text) }) }
+                })
+            }
+            put("breakpoints", buildJsonArray {
+                breakpoints.forEach { (f, lines) ->
+                    add(buildJsonObject {
+                        put("file", f)
+                        put("lines", buildJsonArray { lines.forEach { add(JsonPrimitive(it)) } })
+                    })
+                }
+            })
+            put("stopOnEntry", stopOnEntry)
+        }, timeoutMs).asObject()
+        return r.str("sessionId")
+    }
+
+    /** Replaces all breakpoints of [file] (1-based [lines]); allowed with or without a session. */
+    suspend fun debugSetBreakpoints(file: String, lines: List<Int>): List<DebugBreakpointInfo> {
+        val r = connection.request("debug.setBreakpoints", buildJsonObject {
+            put("file", file)
+            put("lines", buildJsonArray { lines.forEach { add(JsonPrimitive(it)) } })
+        }).asObject()
+        return DebugBreakpointInfo.list(r["breakpoints"])
+    }
+
+    suspend fun debugContinue() {
+        connection.request("debug.continue")
+    }
+
+    suspend fun debugStep() {
+        connection.request("debug.step")
+    }
+
+    suspend fun debugPause() {
+        connection.request("debug.pause")
+    }
+
+    /** [value] is Python literal text; returns the variable as the hub now reports it (null if the bridge omitted it). */
+    suspend fun debugSetVariable(name: String, value: String): DebugVariableInfo? {
+        val r = connection.request("debug.setVariable", buildJsonObject {
+            put("name", name)
+            put("value", value)
+        }).asObject()
+        return DebugVariableInfo.parse(r["variable"])
+    }
+
+    suspend fun debugStop() {
+        connection.request("debug.stop")
     }
 
     /** Full setting keys; [JsonNull] resets to default. */

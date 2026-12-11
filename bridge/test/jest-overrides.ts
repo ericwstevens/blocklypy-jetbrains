@@ -17,9 +17,6 @@ jest.mock('../../src/views/BlocklypyViewerProvider', () =>
     jest.requireActual('../overrides/blocklypy-viewer-provider'),
 );
 jest.mock('../../src/views/DatalogView', () => jest.requireActual('../overrides/datalog-view'));
-jest.mock('../../src/debug-tunnel/debugtunnel-appdata-helper', () =>
-    jest.requireActual('../overrides/debugtunnel-appdata-helper'),
-);
 
 /** Sources passed to the fake mpy-cross, in order. */
 export const compiledSources: { path: string; content: string }[] = [];

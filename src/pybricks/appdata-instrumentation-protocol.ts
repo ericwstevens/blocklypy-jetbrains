@@ -623,6 +623,9 @@ export class AppDataInstrumentationPybricksProtocol {
 
     public static async decode(data: Uint8Array): Promise<ArrayBuffer | undefined> {
         let buffer: Uint8Array;
+        // JB-PORT: Pybricks 4.x AppData also sends unframed events (0x00 = mode list on
+        // creation, 0x01 = configure); only 0xFE/0xFF-framed chunks belong to the tunnel.
+        if (data.length === 0 || (data[0] !== 0xfe && data[0] !== 0xff)) return;
         const isFirstPacket = data[0] === 0xfe;
         const hasContinuation = data[data.length - 1] === 0xff;
         data = data.subarray(1, data.length - 1);

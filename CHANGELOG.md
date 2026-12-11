@@ -6,6 +6,20 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 
 ### JetBrains port
 
+- Debugger for Pybricks hubs: the hub run configuration can now be started with
+  *Debug*. Breakpoints set in the gutter of hub program files (and their
+  helper modules) stop the program on the hub, and the Debug tool window shows
+  the current line and local variables, lets you edit a variable, and steps,
+  pauses, runs to the cursor, resumes or stops the program. Lines run slower
+  under the debugger, because each one checks in with the computer.
+- Bridge: `debug.*` RPC methods and notifications drive the upstream debug
+  tunnel (see `docs/rpc-protocol.md`).
+- Debugging works on Pybricks firmware 4.x: the hub-side debug module creates
+  `AppData` with the 4.x API (and still falls back to 3.x), and the host ignores
+  the extra AppData events 4.x sends.
+- Fixed: the hub waited forever when the host answered a trap with "don't stop
+  here", and a variable edited while paused could be lost when a step followed
+  immediately (the bridge now waits for the hub to confirm the edit).
 - The plugin zip now contains the Node bridge, `mpy-cross` and the native
   Bluetooth/USB modules, so no repo checkout or `JBPORT_BRIDGE_JS` is needed;
   only Node.js 22+ must be installed. Auto-detect skips older Node versions, and
