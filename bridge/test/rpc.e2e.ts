@@ -10,7 +10,7 @@
 //          --verbose (relay bridge stderr live)
 //          --repl (also run the repl + stdin steps)  --no-multi (skip multiFile + traceback)
 //          --plot (datalog step; always with --mock)  --autodetect (autodetect step; always with --mock)
-//          --debug (debug step: Pybricks hub only; always with --mock)
+//          --debug (debug + debugScope steps: Pybricks hub only; always with --mock)
 // Steps: initialize → ping → unknownMethod → convert (tools/fixtures/lego/hello.llsp3)
 // → analyzeImports (multi/main.py) → scan → connect → compileAndRun
 // (stdout until programState "finished") → slots (NotSupported unless HubOS) →
@@ -767,6 +767,64 @@ async function main(): Promise<number> {
                     return `breakpoint line 3 (b=3), setVariable b=10, step → line 4, continue → finished; stdout "sum 10"`;
                 } finally {
                     // don't leave a hub program waiting at a trap (it stops advertising)
+                    await client.request('debug.stop', {}, 10000).catch(() => undefined);
+                    await client.request('stop', {}, 10000).catch(() => undefined);
+                    fs.rmSync(dir, { recursive: true, force: true });
+                }
+            }));
+        // a function using an imported module-level object after a keyword-argument call
+        // (`bot.settings(straight_speed=…)`) once failed under the debugger with
+        // "NameError: local variable referenced before assignment"; motor-safe
+        ok =
+            ok &&
+            (await step('debugScope', async () => {
+                const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rpc-e2e-debugscope-'));
+                const file = path.join(dir, 'dbg_scope.py');
+                fs.writeFileSync(
+                    path.join(dir, 'setup_dbg.py'),
+                    [
+                        'class Bot:',
+                        '    def settings(self, straight_speed=0, turn_rate=0):',
+                        '        self.s = straight_speed',
+                        '    def straight(self, d):',
+                        '        print("straight", d, self.s)',
+                        'bot = Bot()',
+                        '',
+                    ].join('\n'),
+                );
+                fs.writeFileSync(
+                    file,
+                    [
+                        'from setup_dbg import bot',
+                        '',
+                        'def run_mission():',
+                        '    bot.settings(straight_speed=600, turn_rate=400)',
+                        '    bot.straight(500)',
+                        '',
+                        'run_mission()',
+                        'print("mission done")',
+                        '',
+                    ].join('\n'),
+                );
+                const runTimeout = args.runTimeout * 1000;
+                const since = Date.now();
+                try {
+                    const started = await client.request('debug.start', { file, documents: [], breakpoints: [] }, 120000);
+                    expect(Number.isInteger(started.sessionId), `debug.start ${JSON.stringify(started)}`);
+                    const end = await client.waitFor(
+                        (n) => n.method === 'programState' && ['finished', 'error'].includes(n.params.state),
+                        runTimeout,
+                        since,
+                    );
+                    const out = client.notifications
+                        .filter((n) => n.at >= since && /^(stdout|stderr|diagnostic)$/.test(n.method))
+                        .map((n) => (n.method === 'diagnostic' ? JSON.stringify(n.params) : n.params.text))
+                        .join('');
+                    expect(end?.params.state === 'finished', `programState ${JSON.stringify(end?.params)}; output ${JSON.stringify(out)}`);
+                    // the mock hub only echoes top-level print lines
+                    expect((args.mock || /straight 500 600/.test(out)) && /mission done/.test(out), `stdout ${JSON.stringify(out)}`);
+                    return 'run_mission() with an imported bot ran to the end under the debugger';
+                } finally {
                     await client.request('debug.stop', {}, 10000).catch(() => undefined);
                     await client.request('stop', {}, 10000).catch(() => undefined);
                     fs.rmSync(dir, { recursive: true, force: true });

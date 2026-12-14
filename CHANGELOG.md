@@ -19,6 +19,15 @@ All significant updates to the "blocklypy" extension are tracked in this file.
 - Debugging works on Pybricks firmware 4.x: the hub-side debug module creates
   `AppData` with the 4.x API (and still falls back to 3.x), and the host ignores
   the extra AppData events 4.x sends.
+- Fixed: debugging a program whose functions use module-level names (for
+  example `robot.straight(...)` inside `def run_mission():` with `robot`
+  imported from another file) failed with `NameError: local variable
+  referenced before assignment`. The debugger mistook `obj.method(key=value)`
+  for an assignment to `obj` and wrote such names back inside functions, which
+  made them local there. It now only shows and writes back variables assigned
+  in the same function (or at module level), and recognises assignments from
+  the syntax tree. The bridge e2e `--debug` run has a new motor-safe
+  `debugScope` step for this case.
 - Fixed: the hub waited forever when the host answered a trap with "don't stop
   here", and a variable edited while paused could be lost when a step followed
   immediately (the bridge now waits for the hub to confirm the edit).

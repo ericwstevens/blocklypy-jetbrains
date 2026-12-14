@@ -148,7 +148,9 @@ function analyzeVariablesWholeFile(source: string): {
     function isAttributePart(sn: any): boolean {
         let p = sn.parent;
         while (p) {
-            if (p.type.name === 'AttributeExpression') return true;
+            // JB-PORT: @lezer/python calls `obj.attr` a MemberExpression
+            if (p.type.name === 'AttributeExpression' || p.type.name === 'MemberExpression')
+                return true;
             if (p.type.name === 'CallExpression') return false;
             if (p.type.name === 'Module' || p.type.name.endsWith('Statement'))
                 return false;
@@ -174,41 +176,35 @@ function analyzeVariablesWholeFile(source: string): {
     function isImportName(sn: any): boolean {
         return hasAncestor(sn, ['ImportStatement', 'ImportFrom']);
     }
-    // Very lightweight assignment target heuristic: variable before first '=' in its statement
+    // JB-PORT: names inside a comprehension or lambda live in their own scope
+    function isInNestedExpressionScope(sn: any): boolean {
+        return hasAncestor(sn, [
+            'ArrayComprehensionExpression',
+            'DictionaryComprehensionExpression',
+            'SetComprehensionExpression',
+            'ComprehensionExpression',
+            'LambdaExpression',
+        ]);
+    }
+    // JB-PORT: a target of `x = ...`, `x, y = ...` or `x += ...`, read from the syntax
+    // tree. (The old text heuristic took any name before the first '=' of the statement,
+    // so `robot.settings(speed=1)` "assigned" robot.)
+    const TARGET_WRAPPERS = new Set([
+        'TupleExpression',
+        'ParenthesizedExpression',
+        'ArrayExpression',
+    ]);
     function isAssignmentTarget(sn: any): boolean {
         if (isAttributePart(sn)) return false;
-        // Find statement boundary to slice text
-        let stmt = sn;
-        while (
-            stmt.parent &&
-            !stmt.type.name.endsWith('Statement') &&
-            stmt.type.name !== 'Module'
-        ) {
-            stmt = stmt.parent;
+        let p = sn.parent;
+        while (p && TARGET_WRAPPERS.has(p.type.name)) p = p.parent;
+        if (!p || (p.type.name !== 'AssignStatement' && p.type.name !== 'UpdateStatement'))
+            return false;
+        let lastOpFrom = -1;
+        for (let c = p.firstChild; c; c = c.nextSibling) {
+            if (c.type.name === 'AssignOp' || c.type.name === 'UpdateOp') lastOpFrom = c.from;
         }
-        const slice = source.slice(stmt.from, stmt.to);
-        // Find a single '=' not part of ==, !=, <=, >=, := inside this statement
-        let eqOffsetInStmt = -1;
-        for (let i = 0; i < slice.length; i++) {
-            if (slice[i] === '=') {
-                const prev = slice[i - 1] ?? '';
-                const next = slice[i + 1] ?? '';
-                if (
-                    prev !== '=' &&
-                    prev !== '!' &&
-                    prev !== '<' &&
-                    prev !== '>' &&
-                    prev !== ':' &&
-                    next !== '='
-                ) {
-                    eqOffsetInStmt = i;
-                    break;
-                }
-            }
-        }
-        if (eqOffsetInStmt < 0) return false;
-        // sn must end before '='
-        return sn.to <= stmt.from + eqOffsetInStmt;
+        return lastOpFrom >= 0 && sn.to <= lastOpFrom;
     }
 
     // Track first definition on its line so we can exclude it from refs that same line
@@ -271,7 +267,8 @@ function analyzeVariablesWholeFile(source: string): {
                 isCallee(sn) ||
                 isAttributePart(sn) ||
                 isDefinitionName(sn) ||
-                isImportName(sn)
+                isImportName(sn) ||
+                isInNestedExpressionScope(sn) // JB-PORT
             ) {
                 return;
             }
@@ -285,13 +282,12 @@ function analyzeVariablesWholeFile(source: string): {
                 return;
             }
 
-            // Reference: include only if already defined in some scope (prior to this point)
-            // Check scopes from inner to outer
-            let defined = false;
-            for (let i = scopeStack.length - 1; i >= 0 && !defined; i--) {
-                if (scopeStack[i].names.has(name)) defined = true;
-            }
-            if (!defined) return;
+            // Reference: include only if already defined in the current scope (prior to
+            // this point). JB-PORT: not outer scopes: the trap writes the value back
+            // (`[x] = dt_trap(...)`), and assigning an outer name inside a function makes
+            // it local to the whole function, so its first read fails with
+            // "NameError: local variable referenced before assignment".
+            if (!currentScope().names.has(name)) return;
 
             // Exclude if first defined on this same line
             if (lineFirstDefinitions.get(lineNo)?.has(name)) return;
