@@ -53,6 +53,37 @@ describe('instrumenting every statement (compile-helper)', () => {
         expect(out[3]).toBe('        2)');
         expect(out[0]).toContain("dt_trap('m.py', 1");
     });
+
+    it('never writes back a module-level name inside a function (would make it local)', () => {
+        const src = [
+            'from Setup import robot',
+            'speed = 100',
+            'def run():',
+            '    robot.settings(straight_speed=600, turn_rate=400)',
+            '    robot.straight(speed)',
+            '    d = 5',
+            '    d += 1',
+            '    print(d)',
+            '    q = [i for i in range(d)]',
+            'run()',
+            'print(speed)',
+        ].join('\n');
+        const module = { content: src, path: 'm.py', filename: 'm.py' } as Parameters<typeof transformCodeForDebugTunnel>[0];
+        debugInstrumentation.allLines = true;
+        try {
+            transformCodeForDebugTunnel(module);
+        } finally {
+            debugInstrumentation.allLines = false;
+        }
+        const out = module.content.split('\n');
+        const trapVars = (line: string) => /= dap_aipp_full\.dt_trap\('m\.py', \d+, (\[[^\]]*\])/.exec(line)?.[1] ?? '[]';
+        expect(trapVars(out[3])).toBe('[]'); // keyword args are not assignments to robot
+        expect(trapVars(out[4])).toBe('[]'); // robot / speed are module-level
+        expect(trapVars(out[6])).toBe('[]'); // an update target counts as a definition (unchanged)
+        expect(trapVars(out[7])).toBe("['d']"); // function-local
+        expect(out[8]).not.toContain("'i'"); // comprehension variable
+        expect(trapVars(out[10])).toBe("['speed']"); // module level, at module level
+    });
 });
 
 describe('BridgeServer debug.* with the mock hub', () => {
